@@ -1,0 +1,51 @@
+name: Bug report
+description: Something broke or behaved unexpectedly in freehand-acp-bridge
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Chinese or English is welcome — 中英文均可。
+        Before posting, remove API keys, tokens, personal paths, private prompt text and unredacted logs.
+        For setup questions or "how do I...", please use [Discussions](https://github.com/ashfsdd/freehand-acp-bridge/discussions) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Windows version, Python version, FreeHand version, ACP client (e.g. DS Bot) version, bridge version
+      placeholder: Windows 11 · Python 3.12 · FreeHand 0.2.0 · DS Bot 0.4.15 · bridge 7.0.0
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted debug log (optional)
+      description: Set FREEHAND_BRIDGE_DEBUG=1, reproduce the problem, and paste only the relevant redacted lines from bridge-debug.log.
+      render: text
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I removed API keys, tokens, personal paths and private prompt content from this report.
+          required: true
+        - label: I searched existing issues and Discussions first.
+          required: true

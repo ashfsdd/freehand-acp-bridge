@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="600" viewBox="0 0 1280 600" role="img" aria-labelledby="title desc">
+  <title id="title">How freehand-acp-bridge works</title>
+  <desc id="desc">An ACP client such as DS Bot connects over stdio to bridge.py, which runs the native Windows FreeHand CLI in headless JSON mode. FreeHand calls the Magpie gateway, and the bridge reads live model lists from the gateway.</desc>
+
+  <defs>
+    <style>
+      .sans { font-family: Inter, "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif; }
+      .mono { font-family: "Cascadia Code", Consolas, "SFMono-Regular", Menlo, monospace; }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#475569"/>
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L10,5 L0,10 z" fill="#2563eb"/>
+    </marker>
+    <filter id="soft" x="-12%" y="-12%" width="124%" height="136%">
+      <feDropShadow dx="0" dy="4" stdDeviation="7" flood-color="#0f172a" flood-opacity="0.07"/>
+    </filter>
+    <filter id="softBlue" x="-12%" y="-12%" width="124%" height="136%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#2563eb" flood-opacity="0.14"/>
+    </filter>
+  </defs>
+
+  <rect x="1" y="1" width="1278" height="598" rx="22" fill="#ffffff" stroke="#dbe3ee" stroke-width="2"/>
+
+  <!-- Header -->
+  <rect x="56" y="34" width="330" height="29" rx="14.5" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1"/>
+  <text x="70" y="53" class="sans" font-size="12.5" font-weight="600" fill="#3730a3">Windows 10/11 · no WSL · Python stdlib only</text>
+  <text x="56" y="104" class="sans" font-size="36" font-weight="700" fill="#0f172a" letter-spacing="-0.5">freehand-acp-bridge</text>
+  <text x="56" y="131" class="sans" font-size="15.5" fill="#475569">Use the native Windows FreeHand CLI from DS Bot and any ACP client</text>
+  <text x="1224" y="104" class="mono" font-size="12.5" fill="#64748b" text-anchor="end">github.com/ashfsdd/freehand-acp-bridge</text>
+  <text x="1224" y="131" class="sans" font-size="12.5" fill="#64748b" text-anchor="end">Agent Client Protocol v1 · stdio · MIT</text>
+
+  <!-- Live model list (dashed, gateway -> bridge) -->
+  <path d="M 1063 240 V 176 H 445 V 234" fill="none" stroke="#2563eb" stroke-width="2" stroke-dasharray="7 6" marker-end="url(#arrowBlue)"/>
+  <text x="754" y="163" class="sans" font-size="12.5" font-weight="600" fill="#1d4ed8" text-anchor="middle">live model list · GET /v1/models → model picker (60 s cache)</text>
+
+  <!-- Box 1: ACP client -->
+  <g filter="url(#soft)">
+    <rect x="56" y="250" width="196" height="206" rx="15" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  </g>
+  <text x="76" y="278" class="sans" font-size="10.5" font-weight="700" fill="#64748b" letter-spacing="1.4">CLIENT</text>
+  <text x="76" y="307" class="sans" font-size="20" font-weight="700" fill="#0f172a">ACP client</text>
+  <line x1="76" y1="321" x2="232" y2="321" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="76" y="345" class="sans" font-size="13.5" fill="#334155">DS Bot (DSH desktop)</text>
+  <text x="76" y="367" class="sans" font-size="13.5" fill="#334155">Zed · JetBrains</text>
+  <text x="76" y="389" class="sans" font-size="13.5" fill="#334155">any ACP client</text>
+  <text x="76" y="436" class="mono" font-size="11.5" fill="#64748b">JSON-RPC · stdio</text>
+
+  <!-- Box 2: bridge.py -->
+  <g filter="url(#softBlue)">
+    <rect x="302" y="250" width="286" height="206" rx="15" fill="#eff6ff" stroke="#3b82f6" stroke-width="2"/>
+  </g>
+  <text x="322" y="278" class="sans" font-size="10.5" font-weight="700" fill="#1d4ed8" letter-spacing="1.4">BRIDGE</text>
+  <text x="322" y="307" class="mono" font-size="21" font-weight="700" fill="#0f172a">bridge.py</text>
+  <line x1="322" y1="321" x2="568" y2="321" stroke="#bfdbfe" stroke-width="1.5"/>
+  <text x="322" y="343" class="sans" font-size="12.5" fill="#1e3a8a">ACP v1 ⇄ FreeHand JSON event stream</text>
+  <text x="322" y="363" class="sans" font-size="12.5" fill="#1e3a8a">live model picker (gateway /v1/models)</text>
+  <text x="322" y="383" class="sans" font-size="12.5" fill="#1e3a8a">session resume across restarts</text>
+  <text x="322" y="403" class="sans" font-size="12.5" fill="#1e3a8a">cancel answered in ≤ 3 s · timeout guard</text>
+  <text x="322" y="423" class="sans" font-size="12.5" fill="#1e3a8a">isolated data dir · UTF-8 byte stdio</text>
+  <text x="322" y="442" class="mono" font-size="11" fill="#3b82f6">single file · zero dependencies</text>
+
+  <!-- Box 3: FreeHand CLI -->
+  <g filter="url(#soft)">
+    <rect x="638" y="250" width="214" height="206" rx="15" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  </g>
+  <text x="658" y="278" class="sans" font-size="10.5" font-weight="700" fill="#64748b" letter-spacing="1.4">AGENT</text>
+  <text x="658" y="307" class="sans" font-size="20" font-weight="700" fill="#0f172a">FreeHand CLI</text>
+  <line x1="658" y1="321" x2="832" y2="321" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="658" y="344" class="mono" font-size="11.5" fill="#334155">--json -p &lt;prompt&gt;</text>
+  <text x="658" y="364" class="mono" font-size="11.5" fill="#334155">--model &lt;picked&gt;</text>
+  <text x="658" y="384" class="mono" font-size="11.5" fill="#334155">--resume &lt;session&gt;</text>
+  <text x="658" y="410" class="sans" font-size="12.5" fill="#475569">headless mode, one process</text>
+  <text x="658" y="430" class="sans" font-size="12.5" fill="#475569">per turn; desktop app not</text>
+  <text x="658" y="450" class="sans" font-size="12.5" fill="#475569">required</text>
+
+  <!-- Box 4: Magpie gateway -->
+  <g filter="url(#soft)">
+    <rect x="902" y="250" width="322" height="206" rx="15" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+  </g>
+  <text x="922" y="278" class="sans" font-size="10.5" font-weight="700" fill="#64748b" letter-spacing="1.4">OPTIONAL</text>
+  <text x="922" y="307" class="sans" font-size="20" font-weight="700" fill="#0f172a">Magpie gateway</text>
+  <line x1="922" y1="321" x2="1204" y2="321" stroke="#e2e8f0" stroke-width="1.5"/>
+  <text x="922" y="345" class="sans" font-size="13" fill="#334155">GET /v1/models → model list</text>
+  <text x="922" y="367" class="sans" font-size="13" fill="#334155">routing groups · quotas · free / metered</text>
+  <text x="922" y="389" class="sans" font-size="13" fill="#334155">OpenAI-compatible /v1 endpoint</text>
+  <text x="922" y="416" class="sans" font-size="12.5" fill="#475569">Add or switch models here — no bridge</text>
+  <text x="922" y="436" class="sans" font-size="12.5" fill="#475569">code changes, no model lock-in.</text>
+
+  <!-- Flow arrows -->
+  <line x1="256" y1="353" x2="298" y2="353" stroke="#475569" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="277" y="341" class="sans" font-size="11.5" font-weight="600" fill="#475569" text-anchor="middle">ACP</text>
+
+  <line x1="591" y1="353" x2="634" y2="353" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="613" y="340" class="sans" font-size="11" font-weight="600" fill="#475569" text-anchor="middle">spawn</text>
+  <text x="613" y="373" class="sans" font-size="11" font-weight="600" fill="#475569" text-anchor="middle">per turn</text>
+
+  <line x1="855" y1="353" x2="898" y2="353" stroke="#475569" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="877" y="341" class="sans" font-size="11.5" font-weight="600" fill="#475569" text-anchor="middle">/v1</text>
+
+  <!-- Footer facts -->
+  <rect x="56" y="486" width="1168" height="70" rx="15" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+  <circle cx="84" cy="511" r="4.5" fill="#2563eb"/>
+  <text x="98" y="516" class="sans" font-size="13.5" font-weight="700" fill="#0f172a">No WSL required</text>
+  <text x="98" y="537" class="sans" font-size="12.5" fill="#475569">drives the FreeHand CLI directly on Windows 10/11</text>
+
+  <circle cx="486" cy="511" r="4.5" fill="#059669"/>
+  <text x="500" y="516" class="sans" font-size="13.5" font-weight="700" fill="#0f172a">Bring your own models</text>
+  <text x="500" y="537" class="sans" font-size="12.5" fill="#475569">add a model in Magpie, pick it in the client (60 s cache)</text>
+
+  <circle cx="904" cy="511" r="4.5" fill="#d97706"/>
+  <text x="918" y="516" class="sans" font-size="13.5" font-weight="700" fill="#0f172a">Stays local</text>
+  <text x="918" y="537" class="sans" font-size="12.5" fill="#475569">keys, sessions and logs stay on your machine</text>
+
+  <text x="640" y="583" class="sans" font-size="12" fill="#64748b" text-anchor="middle">Tested with DS Bot 0.4.15 · FreeHand 0.2.0 · Python 3.12 · Windows 11 · MIT License</text>
+</svg>

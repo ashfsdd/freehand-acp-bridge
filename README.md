@@ -1,5 +1,10 @@
 # freehand-acp-bridge
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+[![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4.svg)](#requirements)
+[![Latest release](https://img.shields.io/github/v/release/ashfsdd/freehand-acp-bridge?color=6f42c1)](https://github.com/ashfsdd/freehand-acp-bridge/releases)
+
 **An ACP (Agent Client Protocol) stdio bridge that lets DS Bot and other ACP clients use the native Windows FreeHand CLI — no WSL required.**
 
 License: MIT · Platform: Windows · Python: 3.10+ · Dependencies: none (standard library only)
@@ -7,6 +12,8 @@ License: MIT · Platform: Windows · Python: 3.10+ · Dependencies: none (standa
 > If you find this project useful, please consider giving it a Star — Issues and PRs are welcome too. Let's make this open-source project even better together.
 
 中文文档：[README.zh-CN.md](README.zh-CN.md)
+
+![How freehand-acp-bridge works: an ACP client such as DS Bot talks to bridge.py over stdio; bridge.py runs the native Windows FreeHand CLI per turn; FreeHand calls the Magpie gateway while the bridge reads the live model list from the gateway.](docs/assets/architecture.svg)
 
 ## Why this exists
 
@@ -163,17 +170,22 @@ bridge.py               main program (single file, stdlib only)
 freehand-acp.cmd        optional command-line wrapper (py -3 or FREEHAND_BRIDGE_PYTHON)
 install.ps1             Windows install / DS Bot registration helper
 examples/               configuration, DS Bot local-agent and CI template examples
-tests/test_bridge.py    offline unittest suite
+docs/assets/            architecture diagram used in both READMEs
+tests/                  offline unittest suite (bridge + helper tests)
+.github/ISSUE_TEMPLATE/ issue forms and links to Discussions
+CONTRIBUTING.md         contribution guide
+SECURITY.md             how to report a security problem privately
 README.md               English documentation (this file)
-README.zh-CN.md         中文文档（内容与英文版一致）
+README.zh-CN.md         Chinese documentation (same content)
 LICENSE                 MIT
 ```
 
 ## Contributing
 
-Issues and pull requests are welcome!
+Questions, client setup reports, issues and pull requests are all welcome!
 
-- **Issues**: please include your OS version, Python version, FreeHand version, DS Bot version, bridge version, and the steps to reproduce. For bridge problems, set `FREEHAND_BRIDGE_DEBUG=1` and attach the relevant (redacted) lines from `bridge-debug.log`.
+- **Questions and setups**: start a [GitHub Discussion](https://github.com/ashfsdd/freehand-acp-bridge/discussions) — tell us which client you use, how you configured the bridge, and what you tried.
+- **Issues**: please include your OS version, Python version, FreeHand version, DS Bot version, bridge version, and the steps to reproduce. For bridge problems, set `FREEHAND_BRIDGE_DEBUG=1` and attach the relevant (redacted) lines from `bridge-debug.log`. See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - **Pull requests**: fork the repo, create a topic branch, run `python -m unittest discover -s tests -v`, and describe what changed and how you verified it. Keep `bridge.py` a single file with no third-party dependencies. If behavior changes, update both `README.md` and `README.zh-CN.md` so they stay in sync.
 - **Never commit** credentials, tokens, personal paths, `bridge-home`, logs, or local state files.
 - By contributing, you agree that your contributions are licensed under the MIT License.
