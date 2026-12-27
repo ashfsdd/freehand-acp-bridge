@@ -6,7 +6,7 @@
 
 > 如果觉得项目好用，欢迎点个 Star；也欢迎提交 Issues 和 PR，一起把这个开源项目做得更好。
 
-英文文档：[README.md](README.md)
+English documentation: [README.md](README.md)
 
 ## 为什么需要它
 
@@ -147,6 +147,8 @@ python -m unittest discover -s tests -v
 
 测试是离线的：在随机本地端口启动一个假模型网关，完全按 DS Bot 的 ACP 方式驱动桥接，不调用真实模型、不花额度。需要本机已安装 FreeHand（否则自动跳过）。
 
+持续集成：把 [`examples/github-actions-ci.yml`](examples/github-actions-ci.yml) 复制为 `.github/workflows/ci.yml`，即可在 GitHub Actions 上运行语法检查和测试（推送 workflow 文件需要带 `workflow` 权限的令牌）。
+
 ## 已知限制
 
 - 仅支持文本（`promptCapabilities.image=false`）；不提供 MCP server、终端或文件系统等 ACP 扩展能力。
@@ -160,10 +162,10 @@ python -m unittest discover -s tests -v
 bridge.py               主程序（单文件，纯标准库）
 freehand-acp.cmd        可选的命令行包装（py -3 或 FREEHAND_BRIDGE_PYTHON）
 install.ps1             Windows 安装 / DS Bot 注册辅助脚本
-examples/               配置与 DS Bot 本地 Agent 示例
+examples/               配置、DS Bot 本地 Agent 示例与 CI 模板
 tests/test_bridge.py    离线 unittest 测试
-README.md               英文文档
-README.zh-CN.md         中文文档（本文件，内容与英文版一致）
+README.md               English documentation (same content)
+README.zh-CN.md         中文文档（本文件）
 LICENSE                 MIT
 ```
 
