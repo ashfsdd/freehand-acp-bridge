@@ -1,0 +1,10 @@
+{
+  "id": "agent-freehand",
+  "name": "FreeHand",
+  "command": "C:\\Path\\To\\python.exe",
+  "args": ["C:\\Tools\\freehand-acp-bridge\\bridge.py"],
+  "env": {
+    "FREEHAND_BIN": "C:\\Tools\\FreeHand\\.venv\\Scripts\\freehand.exe",
+    "FREEHAND_BRIDGE_HOME": "C:\\Tools\\FreeHand-data\\bridge-home"
+  }
+}
