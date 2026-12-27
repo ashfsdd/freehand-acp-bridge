@@ -1,0 +1,1046 @@
+"""ACP v1 bridge: DS Bot (stdio JSON-RPC) -> native Windows FreeHand headless CLI.
+
+No WSL/Linux required, no FreeHand desktop app required. Uses `freehand -p --json`
+for streaming JSON events so DS Bot sees continuous activity and never hits its
+10-minute local-agent idle timeout on upstream model retries.
+
+v7 (portable, publishable release):
+  - stdio is UTF-8 byte-level (works even when the parent gives Python an ASCII/GBK pipe)
+  - model list is fetched live from the Magpie gateway's OpenAI-compatible
+    /v1/models (60 s cache), falling back to the local models.json snapshot.
+    Add or change a model in Magpie and it appears in DS Bot's picker without
+    touching this file; the selected value is stored in bridge-home/config.json
+    and passed to FreeHand as `--model <value>`.
+  - progress notices go through `agent_thought_chunk` (not chat text)
+  - session -> FreeHand session mapping is persisted so a restarted bridge can
+    still resume the same FreeHand conversation on `session/load`
+  - cancel-safe prompt concurrency (internal token, no rid ABA), atomic state/config writes
+  - portable paths: FREEHAND_BIN / FREEHAND_BRIDGE_HOME / FREEHAND_BRIDGE_ENV_FILE
+    with auto-detection, nothing user-specific hard-coded
+  - legacy ACP compatibility: session/set_model and session/set_mode
+
+Add-model workflow: Magpie (add provider/model or routing group) -> gateway
+GET /v1/models lists it -> DS Bot picks it (wait for the 60 s cache or reopen
+the session / restart the bridge). No code change needed.
+
+Security notes: FreeHand has no sandbox; the read-only mode is a prompt-level
+soft guard only. Provider API keys are not forwarded to FreeHand unless
+FREEHAND_BRIDGE_PASS_PROVIDER_KEYS=1 is set explicitly.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+__version__ = "7.0.0"
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+USER_HOME = os.path.expanduser("~")
+SYSTEM_FREEHAND_HOME = os.environ.get("FREEHAND_HOME") or ""
+DEBUG_LOG_LIMIT = 5 * 1024 * 1024
+
+
+def _pick_bridge_home():
+    """Bridge 的专属数据目录。故意不直接使用系统级 FREEHAND_HOME（那是 FreeHand 桌面端主目录，
+    DS Bot 启动桥接时会继承它，若沿用就会与桌面端共用 config/会话/锁）。"""
+    explicit = os.environ.get("FREEHAND_BRIDGE_HOME")
+    if explicit:
+        return os.path.normpath(os.path.abspath(os.path.expanduser(explicit)))
+    if SYSTEM_FREEHAND_HOME:
+        main = os.path.abspath(os.path.expanduser(SYSTEM_FREEHAND_HOME))
+        if os.path.basename(main).lower() == ".freehand":
+            return os.path.join(USER_HOME, ".freehand-acp-bridge")
+        return os.path.join(os.path.dirname(main), "bridge-home")
+    return os.path.join(USER_HOME, ".freehand-acp-bridge")
+
+
+def _pick_freehand_bin():
+    explicit = os.environ.get("FREEHAND_BIN")
+    if explicit and os.path.isfile(explicit):
+        return explicit
+    candidates = [
+        os.path.join(os.path.dirname(APP_DIR), "FreeHand", ".venv", "Scripts", "freehand.exe"),
+    ]
+    if SYSTEM_FREEHAND_HOME:
+        main = os.path.abspath(os.path.expanduser(SYSTEM_FREEHAND_HOME))
+        candidates.append(os.path.join(os.path.dirname(os.path.dirname(main)), "FreeHand",
+                                       ".venv", "Scripts", "freehand.exe"))
+    for name in ("freehand.exe", "freehand"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(found)
+            root, ext = os.path.splitext(found)
+            if ext.lower() != ".exe":
+                candidates.append(root + ".exe")
+    candidates.append(os.path.join(USER_HOME, "FreeHand", ".venv", "Scripts", "freehand.exe"))
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return cand
+    return explicit or candidates[0]
+
+
+FREEHAND = _pick_freehand_bin()
+FREEHAND_HOME = _pick_bridge_home()
+try:
+    os.makedirs(FREEHAND_HOME, exist_ok=True)
+except Exception:
+    pass
+ENV_FILE = os.environ.get("FREEHAND_BRIDGE_ENV_FILE") or os.path.join(USER_HOME, ".dsh", ".env")
+DEBUG_LOG = os.path.join(FREEHAND_HOME, "bridge-debug.log")
+CONFIG_FILE = os.path.join(FREEHAND_HOME, "config.json")
+MODELS_FILE = os.path.join(FREEHAND_HOME, "models.json")
+AUTH_FILE = os.path.join(FREEHAND_HOME, "auth.json")
+STATE_FILE = os.path.join(FREEHAND_HOME, "bridge-sessions.json")
+DEFAULT_MODEL = os.environ.get("FREEHAND_BRIDGE_DEFAULT_MODEL") or "group/free-first"
+MODELS_CACHE_TTL = 60
+GATEWAY_TIMEOUT = 3
+MAX_PROMPT_CHARS = 16000
+MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$")
+SID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+FH_SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+MODE_VALUES = {"read-only", "workspace-write", "danger-full-access"}
+READONLY_MODES = {"read-only", "readonly", "plan", "ask"}
+MODE_OPTIONS = [
+    {"value": "read-only", "name": "只读"},
+    {"value": "workspace-write", "name": "工作区写入"},
+    {"value": "danger-full-access", "name": "完全访问"},
+]
+ERROR_HINTS = ("error", "failed", "http 4", "http 5", "quota", "retry", "retrying",
+               "limit", "refused", "timeout", "exception", "traceback")
+SECRET_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]+|sk-[A-Za-z0-9_\-]{8,}|"
+                       r"((?:api[_-]?key|token|secret)\s*[=:]\s*)\S+")
+
+
+def _env_int(name, default):
+    try:
+        value = int(os.environ.get(name, default))
+        return value if value > 0 else default
+    except Exception:
+        return default
+
+
+def _env_flag(name):
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+TIMEOUT = _env_int("FREEHAND_BRIDGE_TIMEOUT", 600)
+DEBUG_ENABLED = _env_flag("FREEHAND_BRIDGE_DEBUG")
+PASS_PROVIDER_KEYS = _env_flag("FREEHAND_BRIDGE_PASS_PROVIDER_KEYS")
+
+
+def _redact(text):
+    try:
+        return SECRET_RE.sub(lambda m: (m.group(1) or m.group(2) or "") + "***", str(text))
+    except Exception:
+        return str(text)[:300]
+
+
+def dbg(line):
+    if not DEBUG_ENABLED:
+        return
+    try:
+        if os.path.isfile(DEBUG_LOG) and os.path.getsize(DEBUG_LOG) > DEBUG_LOG_LIMIT:
+            os.replace(DEBUG_LOG, DEBUG_LOG + ".1")
+        with open(DEBUG_LOG, "a", encoding="utf-8") as fp:
+            fp.write(f"{time.time():.3f} {_redact(line)}\n")
+    except Exception:
+        pass
+
+
+ENV_ALLOW = (
+    "PATH", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP",
+    "SYSTEMROOT", "COMSPEC", "WINDIR", "SYSTEMDRIVE", "PATHEXT", "PROGRAMDATA",
+    "LANG", "LC_ALL", "FREEHAND_BASH",
+    "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "MAGPIE_GATEWAY_KEY",
+)
+PROVIDER_KEY_VARS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "MAGPIE_API_BASE")
+
+sessions = {}
+active = {}
+pending_prompts = {}
+runtime_lock = threading.RLock()
+out_lock = threading.Lock()
+state_lock = threading.Lock()
+model_lock = threading.Lock()
+CLOSED = threading.Event()
+models_cache = {"at": 0.0, "items": []}
+
+
+def send(obj):
+    line = (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+    with out_lock:
+        if CLOSED.is_set():
+            return
+        try:
+            buf = getattr(sys.stdout, "buffer", None)
+            if buf is not None:
+                buf.write(line)
+                buf.flush()
+            else:
+                sys.stdout.write(line.decode("utf-8"))
+                sys.stdout.flush()
+        except Exception:
+            CLOSED.set()
+
+
+def notify(sid, text, kind="agent_message_chunk"):
+    if not text or CLOSED.is_set():
+        return
+    send({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": sid,
+            "update": {"sessionUpdate": kind, "content": {"type": "text", "text": text}},
+        },
+    })
+
+
+def thought(sid, text):
+    """进度/工具/重试提示：走思考块，不污染回复正文。"""
+    notify(sid, text, kind="agent_thought_chunk")
+
+
+def error_reply(rid, code, message):
+    send({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}})
+
+
+# ---------- 配置、模型列表、会话持久化 ----------
+
+def _read_json(path, fallback):
+    try:
+        with open(path, encoding="utf-8") as fp:
+            return json.load(fp)
+    except Exception:
+        return fallback
+
+
+def _write_json_atomic(path, data):
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fp:
+            json.dump(data, fp, ensure_ascii=False, indent=2)
+            fp.flush()
+            try:
+                os.fsync(fp.fileno())
+            except Exception:
+                pass
+        last = None
+        for _ in range(4):
+            try:
+                os.replace(tmp, path)
+                return
+            except OSError as exc:
+                last = exc
+                time.sleep(0.05)
+        raise last or OSError("replace failed")
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except Exception:
+            pass
+
+
+def _gateway_base():
+    cfg = _read_json(CONFIG_FILE, {})
+    if isinstance(cfg, dict):
+        base = cfg.get("api_base")
+        if not isinstance(base, str) or not base:
+            gw = cfg.get("gateway")
+            base = gw.get("api_base") if isinstance(gw, dict) else None
+        if isinstance(base, str) and base:
+            return base.rstrip("/")
+    return os.environ.get("FREEHAND_BRIDGE_GATEWAY_BASE", "http://127.0.0.1:3425/v1").rstrip("/")
+
+
+def _gateway_key():
+    key = os.environ.get("MAGPIE_GATEWAY_KEY")
+    if not key:
+        auth = _read_json(AUTH_FILE, {})
+        keys = auth.get("api_keys") if isinstance(auth, dict) else None
+        if isinstance(keys, dict):
+            key = keys.get("MAGPIE_GATEWAY_KEY")
+    return key or "magpie"
+
+
+def _label_for(value, name, free, is_group):
+    name = name or value
+    if value == DEFAULT_MODEL:
+        return f"{name}（免费优先，默认）" if "free" in value.lower() else f"{name}（默认）"
+    if is_group:
+        return f"{name}（路由组，可能含付费兜底）"
+    if free:
+        return f"{name}（免费）"
+    return f"{name}（按量，可能付费）"
+
+
+def _is_zero_price(value):
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        return float(text) == 0.0
+    except ValueError:
+        return None
+
+
+def _free_by_pricing(info):
+    pricing = info.get("pricing") if isinstance(info, dict) else None
+    if not isinstance(pricing, dict):
+        return None
+    prompt = _is_zero_price(pricing.get("prompt", ""))
+    completion = _is_zero_price(pricing.get("completion", ""))
+    if prompt is True and completion is True:
+        return True
+    if prompt is False or completion is False:
+        return False
+    return None
+
+
+def _has_free_hint(value, name):
+    low_v, low_n = str(value).lower(), str(name).lower()
+    return "free" in low_v or "免费" in low_v or "free" in low_n or "免费" in low_n
+
+
+def _items_from_gateway(entries):
+    items = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        value = entry.get("id")
+        if not isinstance(value, str) or not (value.startswith("group/") or value.startswith("auto/")):
+            continue
+        name = str(entry.get("display_name") or entry.get("name") or value)
+        free = _free_by_pricing(entry)
+        if free is None:
+            free = _has_free_hint(value, name)
+        items.append({"value": value, "name": name, "free": bool(free),
+                      "group": value.startswith("group/"),
+                      "context_window": entry.get("context_window") or entry.get("context_length")})
+    return items
+
+
+def _persist_models_snapshot(items):
+    """把网关最新列表合并进 models.json（保留其他渠道条目），作为网关不可达时的回退缓存。"""
+    if not items:
+        return
+    exists = os.path.isfile(MODELS_FILE)
+    data = _read_json(MODELS_FILE, None) if exists else {}
+    if exists and not isinstance(data, dict):
+        return
+    models = data.get("models") if isinstance(data, dict) else {}
+    if not isinstance(models, dict):
+        return
+    merged = {}
+    for item in items:
+        entry = {"display_name": item.get("name") or item["value"]}
+        if item.get("context_window"):
+            entry["context_window"] = item["context_window"]
+        merged[item["value"]] = entry
+    for key, entry in models.items():
+        if isinstance(key, str) and not (key.startswith("group/") or key.startswith("auto/")):
+            merged[key] = entry
+    try:
+        _write_json_atomic(MODELS_FILE, {"fetched": time.time(), "models": merged})
+    except Exception as exc:
+        dbg(f"SAVE_MODELS_FAIL {type(exc).__name__}: {exc}")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _fetch_gateway_models():
+    """从 Magpie 网关 /v1/models 实时拉取；失败返回空列表交给本地缓存兜底。"""
+    url = _gateway_base() + "/models"
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("gateway URL must be http(s)")
+    if parsed.scheme == "http" and parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError("plain http gateway only allowed on localhost")
+    req = urllib.request.Request(url, headers={
+        "Authorization": f"Bearer {_gateway_key()}",
+        "Accept": "application/json",
+    })
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+    with opener.open(req, timeout=GATEWAY_TIMEOUT) as resp:
+        data = json.loads(resp.read(1_000_000).decode("utf-8", "replace"))
+    if not isinstance(data, dict):
+        return []
+    if isinstance(data.get("data"), list):
+        return _items_from_gateway(data["data"])
+    models = data.get("models")
+    if isinstance(models, dict):
+        rows = []
+        for key, info in models.items():
+            if isinstance(key, str):
+                rows.append({"id": key, "display_name": (info or {}).get("display_name")
+                             if isinstance(info, dict) else key})
+        return _items_from_gateway(rows)
+    return []
+
+
+def _cached_models():
+    data = _read_json(MODELS_FILE, {})
+    models = data.get("models") if isinstance(data, dict) else None
+    rows = []
+    if isinstance(models, dict):
+        for key, info in models.items():
+            if isinstance(key, str):
+                rows.append({"id": key, "display_name": (info or {}).get("display_name")
+                             if isinstance(info, dict) else key})
+    return _items_from_gateway(rows)
+
+
+def _all_model_items():
+    with model_lock:
+        now = time.time()
+        if models_cache["items"] and now - models_cache["at"] < MODELS_CACHE_TTL:
+            return list(models_cache["items"])
+        items = []
+        try:
+            items = _fetch_gateway_models()
+        except urllib.error.HTTPError as exc:
+            dbg(f"GATEWAY_MODELS_HTTP {exc.code}")
+        except Exception as exc:
+            dbg(f"GATEWAY_MODELS_FAIL {type(exc).__name__}: {exc}")
+        if items:
+            _persist_models_snapshot(items)
+        else:
+            items = _cached_models()
+        if items:
+            models_cache["items"] = items
+            models_cache["at"] = now
+        return list(items)
+
+
+def valid_model_value(value):
+    return isinstance(value, str) and bool(MODEL_RE.match(value))
+
+
+def valid_mode_value(value):
+    return value in MODE_VALUES
+
+
+def valid_sid(value):
+    return isinstance(value, str) and bool(SID_RE.match(value))
+
+
+def valid_fh_session(value):
+    return isinstance(value, str) and bool(FH_SESSION_RE.match(value))
+
+
+def read_current_model():
+    cfg = _read_json(CONFIG_FILE, {})
+    model = cfg.get("model") if isinstance(cfg, dict) else None
+    return model if valid_model_value(model) else DEFAULT_MODEL
+
+
+def _read_config_strict():
+    """读 config.json；给并发写留重试，仍读不到就返回 None（宁可不写也不覆盖损坏别人的配置）。"""
+    for _ in range(3):
+        if not os.path.isfile(CONFIG_FILE):
+            return {}
+        data = _read_json(CONFIG_FILE, None)
+        if isinstance(data, dict):
+            return data
+        time.sleep(0.05)
+    return None
+
+
+def save_current_model(value):
+    with model_lock:
+        cfg = _read_config_strict()
+        if cfg is None:
+            dbg("SAVE_MODEL_SKIP config unreadable")
+            return False
+        cfg["model"] = value
+        conns = cfg.get("connections")
+        if isinstance(conns, dict) and isinstance(conns.get("magpie"), dict):
+            conn_cfg = conns["magpie"].get("config")
+            if not isinstance(conn_cfg, dict):
+                conn_cfg = {}
+                conns["magpie"]["config"] = conn_cfg
+            conn_cfg["model"] = value
+        try:
+            _write_json_atomic(CONFIG_FILE, cfg)
+            return True
+        except Exception as exc:
+            dbg(f"SAVE_MODEL_FAIL {type(exc).__name__}: {exc}")
+            return False
+
+
+def model_choices(current):
+    try:
+        items = _all_model_items()
+    except Exception as exc:
+        dbg(f"MODEL_LIST_FAIL {type(exc).__name__}: {exc}")
+        items = []
+    choices = []
+    seen = set()
+    for item in items:
+        key = item["value"]
+        if key in seen:
+            continue
+        seen.add(key)
+        choices.append((key, _label_for(key, item["name"], item.get("free"), item.get("group"))))
+    if current and current not in seen:
+        choices.insert(0, (current, _label_for(current, current, _has_free_hint(current, current),
+                                               current.startswith("group/"))))
+    return choices
+
+
+def model_option(current):
+    options = [{"value": k, "name": n} for k, n in model_choices(current)]
+    return {"id": "model", "name": "模型", "type": "select", "currentValue": current, "options": options}
+
+
+def mode_option(value):
+    return {"id": "mode", "name": "权限模式", "type": "select", "currentValue": value, "options": MODE_OPTIONS}
+
+
+def config_options(mode, model):
+    return [mode_option(mode), model_option(model)]
+
+
+def _touch(sid):
+    sess = sessions.get(sid)
+    if isinstance(sess, dict):
+        sess["last_used"] = time.time()
+
+
+def _load_state():
+    data = _read_json(STATE_FILE, {})
+    if not isinstance(data, dict):
+        return
+    for sid, value in data.items():
+        if not valid_sid(sid) or not isinstance(value, dict):
+            continue
+        cwd = value.get("cwd")
+        if not isinstance(cwd, str) or not cwd:
+            cwd = os.getcwd()
+        mode = value.get("mode")
+        if mode not in MODE_VALUES:
+            mode = "read-only"
+        model = value.get("model")
+        if not valid_model_value(model):
+            model = read_current_model()
+        fh_session = value.get("fh_session")
+        if not valid_fh_session(fh_session):
+            fh_session = None
+        sessions.setdefault(sid, {"cwd": cwd, "mode": mode, "model": model,
+                                  "fh_session": fh_session,
+                                  "last_used": float(value.get("last_used") or 0)})
+
+
+def _save_state():
+    with state_lock:
+        out = {}
+        ordered = sorted(sessions.items(),
+                         key=lambda kv: (kv[1] or {}).get("last_used", 0) if isinstance(kv[1], dict) else 0)
+        for sid, sess in ordered[-300:]:
+            if not isinstance(sess, dict):
+                continue
+            out[sid] = {
+                "cwd": sess.get("cwd"),
+                "mode": sess.get("mode"),
+                "model": sess.get("model"),
+                "fh_session": sess.get("fh_session"),
+                "last_used": sess.get("last_used"),
+            }
+        try:
+            _write_json_atomic(STATE_FILE, out)
+        except Exception as exc:
+            dbg(f"SAVE_STATE_FAIL {type(exc).__name__}: {exc}")
+
+
+def kill_tree(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        else:
+            os.killpg(os.getpgid(proc.pid), 15)
+    except Exception:
+        pass
+    try:
+        proc.terminate()
+        proc.wait(timeout=3)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def text_of_prompt(prompt):
+    if isinstance(prompt, str):
+        return prompt
+    parts = []
+    for item in prompt or []:
+        if isinstance(item, dict):
+            if item.get("type") == "text" and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+            elif isinstance(item.get("content"), dict) and item["content"].get("type") == "text":
+                parts.append(item["content"].get("text", ""))
+    return "\n".join(parts).strip()
+
+
+def clean_env():
+    env = {k: os.environ[k] for k in ENV_ALLOW if k in os.environ}
+    env["FREEHAND_HOME"] = FREEHAND_HOME
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env.pop("ELECTRON_RUN_AS_NODE", None)
+    env.pop("NODE_OPTIONS", None)
+    if "MAGPIE_GATEWAY_KEY" not in env and os.path.isfile(ENV_FILE):
+        try:
+            with open(ENV_FILE, encoding="utf-8", errors="ignore") as fp:
+                for line in fp:
+                    if line.startswith("MAGPIE_GATEWAY_KEY="):
+                        env["MAGPIE_GATEWAY_KEY"] = line.split("=", 1)[1].strip().strip('"').strip("'")
+                        break
+        except Exception:
+            pass
+    if PASS_PROVIDER_KEYS:
+        for key in PROVIDER_KEY_VARS:
+            if key in os.environ:
+                env[key] = os.environ[key]
+    return env
+
+
+def _is_cancelled(sid, token):
+    entry = pending_prompts.get(sid)
+    return CLOSED.is_set() or not entry or entry.get("token") != token
+
+
+def _run_freehand_turn(sid, sess, token, prompt, model):
+    """Spawn one FreeHand turn, stream events, return stopReason string."""
+    cwd = sess.get("cwd") if isinstance(sess.get("cwd"), str) else os.getcwd()
+    if not os.path.isdir(cwd):
+        cwd = os.path.expanduser("~")
+    if prompt.startswith("-"):
+        cmd = [FREEHAND, "--json", f"--print={prompt}", "--model", model]
+    else:
+        cmd = [FREEHAND, "--json", "-p", prompt, "--model", model]
+    fh_session = sess.get("fh_session")
+    if valid_fh_session(fh_session):
+        cmd += ["--resume", fh_session]
+    popen_kwargs = {}
+    if os.name != "nt":
+        popen_kwargs["start_new_session"] = True  # 让 killpg 只杀 FreeHand 进程组，不误伤桥接自己
+    try:
+        proc = subprocess.Popen(
+            cmd, cwd=cwd,
+            stdin=subprocess.DEVNULL,  # 不能继承 ACP 的 stdin 管道，否则 FreeHand 会等待输入直到超时
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
+            env=clean_env(), **popen_kwargs,
+        )
+    except Exception as exc:
+        notify(sid, f"[FreeHand 启动失败] {type(exc).__name__}: {str(exc)[:200]}\n")
+        return "end_turn"
+    with runtime_lock:
+        if _is_cancelled(sid, token):
+            kill_tree(proc)
+            return "cancelled"
+        active[sid] = proc
+    dbg(f"START pid={proc.pid} home={FREEHAND_HOME} model={model} cwd={cwd} "
+        f"resume={fh_session or '-'} prompt_len={len(prompt)}")
+    timed_out = [False]
+    got_text = [False]
+    last_activity = [time.time()]
+    stderr_seen = [0]
+
+    def watchdog():
+        while proc.poll() is None:
+            if time.time() - last_activity[0] > TIMEOUT:
+                timed_out[0] = True
+                notify(sid, f"[FreeHand 超时 {TIMEOUT}s，已终止本次请求]\n")
+                kill_tree(proc)
+                return
+            time.sleep(2)
+
+    def drain_stderr():
+        try:
+            for line in proc.stderr:
+                try:
+                    dbg("STDERR " + line.rstrip()[:300])
+                    low = line.lower()
+                    if any(h in low for h in ERROR_HINTS) and stderr_seen[0] < 8:
+                        stderr_seen[0] += 1
+                        thought(sid, "[FreeHand] " + _redact(line.strip())[:300] + "\n")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    threading.Thread(target=watchdog, daemon=True).start()
+    threading.Thread(target=drain_stderr, daemon=True).start()
+    thought(sid, "[FreeHand 处理中…]\n")
+    try:
+        for line in proc.stdout:
+            if _is_cancelled(sid, token):
+                kill_tree(proc)
+                break
+            line = line.strip()
+            if not line:
+                continue
+            last_activity[0] = time.time()
+            dbg("STDOUT " + line[:300])
+            try:
+                ev = json.loads(line)
+            except Exception:
+                notify(sid, line + "\n")
+                continue
+            if not isinstance(ev, dict):
+                continue
+            kind = ev.get("type")
+            if kind == "session":
+                new_id = ev.get("id")
+                if valid_fh_session(new_id) and sess.get("fh_session") != new_id:
+                    sess["fh_session"] = new_id
+                    _save_state()
+            elif kind == "text":
+                delta = ev.get("delta")
+                if isinstance(delta, str) and delta:
+                    got_text[0] = True
+                    notify(sid, delta)
+            elif kind == "reasoning":
+                pass  # 不把思考过程刷给聊天窗口
+            elif kind == "model_call":
+                thought(sid, "[调用模型…]\n")
+            elif kind in ("retry", "transport_fallback"):
+                thought(sid, f"[{kind}：上游重试，请稍候]\n")
+            elif kind == "tool_start":
+                tool_name = str(ev.get("name") or "")[:40]
+                thought(sid, f"[执行工具 {tool_name}]\n")
+            elif kind == "result":
+                status = str(ev.get("status") or "")
+                error_code = str(ev.get("error_code") or "")
+                summary = ev.get("summary")
+                summary = summary if isinstance(summary, str) else ""
+                if status not in ("replied", "done") and summary:
+                    notify(sid, f"[FreeHand 未完成：{status}] {summary[:500]}\n")
+                    session_lost = error_code in ("session_not_found", "session_not_unique") or \
+                        "no single session matches" in summary.lower() or "no earlier session" in summary.lower()
+                    if sess.get("fh_session") and session_lost:
+                        sess.pop("fh_session", None)
+                        _save_state()
+                        notify(sid, "[旧 FreeHand 会话已失效，下一条消息会自动开启新会话]\n")
+                elif not got_text[0] and summary:
+                    notify(sid, summary[:4000] + "\n")
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            kill_tree(proc)
+    except Exception as exc:
+        dbg(f"TURN_ERR sid={sid} err={type(exc).__name__}: {exc}")
+        kill_tree(proc)
+    finally:
+        with runtime_lock:
+            if active.get(sid) is proc:
+                active.pop(sid, None)
+    if proc.returncode not in (0, None) and not got_text[0] and not timed_out[0] and not _is_cancelled(sid, token):
+        notify(sid, f"[FreeHand 退出码 {proc.returncode}，未生成回复；请检查模型额度或网关状态]\n")
+    return "end_turn"
+
+
+def _session_for_prompt(sid, params):
+    sess = sessions.get(sid)
+    if not isinstance(sess, dict):
+        cwd = params.get("cwd")
+        if not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd):
+            cwd = os.getcwd()
+        sess = {"cwd": cwd, "mode": "read-only", "model": read_current_model()}
+        sessions[sid] = sess
+    sess.setdefault("model", read_current_model())
+    return sess
+
+
+def handle(msg, token=None):
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if not isinstance(params, dict):
+        params = {}
+
+    if method == "initialize":
+        return {
+            "protocolVersion": 1,
+            "agentInfo": {"name": "freehand-acp-bridge", "version": __version__},
+            "agentCapabilities": {
+                "loadSession": True,
+                "mcpCapabilities": {"http": False},
+                "sessionCapabilities": {"load": {}, "close": {}},
+                "promptCapabilities": {"image": False},
+            },
+            "authMethods": [],
+        }
+
+    if method == "authenticate":
+        return {}
+
+    if method == "session/new":
+        sid = "fh-" + uuid.uuid4().hex[:12]
+        cwd = params.get("cwd")
+        if not isinstance(cwd, str) or not os.path.isabs(cwd) or not os.path.isdir(cwd):
+            cwd = os.getcwd()
+        model = read_current_model()
+        sessions[sid] = {"cwd": cwd, "mode": "read-only", "model": model, "last_used": time.time()}
+        _save_state()
+        return {"sessionId": sid, "configOptions": config_options("read-only", model)}
+
+    if method == "session/load":
+        sid = params.get("sessionId") or ("fh-" + uuid.uuid4().hex[:12])
+        cwd = params.get("cwd")
+        sess = sessions.get(sid)
+        if not isinstance(sess, dict):
+            sess = {"cwd": cwd if isinstance(cwd, str) and os.path.isabs(cwd) and os.path.isdir(cwd)
+                    else os.getcwd(),
+                    "mode": "read-only", "model": read_current_model()}
+            sessions[sid] = sess
+        sess.setdefault("model", read_current_model())
+        if "last_used" not in sess:
+            sess["last_used"] = time.time()
+        _touch(sid)
+        _save_state()
+        return {"sessionId": sid, "configOptions": config_options(sess["mode"], sess["model"])}
+
+    if method == "session/set_config_option":
+        sid = params.get("sessionId")
+        sess = sessions.setdefault(sid, {"cwd": os.getcwd(), "mode": "read-only",
+                                         "model": read_current_model(), "last_used": time.time()})
+        if not isinstance(sess, dict):
+            sess = {"cwd": os.getcwd(), "mode": "read-only", "model": read_current_model()}
+            sessions[sid] = sess
+        sess.setdefault("model", read_current_model())
+        config_id = params.get("configId")
+        value = params.get("value")
+        if config_id == "model":
+            value = str(value or "").strip()
+            if valid_model_value(value):
+                sess["model"] = value
+                save_current_model(value)
+                _save_state()
+                dbg(f"SET_MODEL sid={sid} model={value}")
+            else:
+                dbg(f"SET_MODEL_INVALID sid={sid}")
+        elif config_id in ("mode", None):
+            new_mode = str(value or "")
+            sess["mode"] = new_mode if valid_mode_value(new_mode) else "read-only"
+            _save_state()
+        _touch(sid)
+        return {"configOptions": config_options(sess["mode"], sess["model"])}
+
+    if method == "session/prompt":
+        sid = params.get("sessionId")
+        sess = _session_for_prompt(sid, params)
+        _touch(sid)
+        if _is_cancelled(sid, token):
+            return {"stopReason": "cancelled"}
+        # 取消残留的旧进程先收尾，避免同一 FreeHand 会话并发写
+        old = active.get(sid)
+        if old is not None and old.poll() is None:
+            for _ in range(30):
+                if old.poll() is not None or active.get(sid) is not old or _is_cancelled(sid, token):
+                    break
+                time.sleep(0.1)
+            if active.get(sid) is old:
+                kill_tree(old)
+                with runtime_lock:
+                    if active.get(sid) is old:
+                        active.pop(sid, None)
+        if _is_cancelled(sid, token):
+            return {"stopReason": "cancelled"}
+        prompt = text_of_prompt(params.get("prompt"))
+        if not prompt:
+            return {"stopReason": "end_turn"}
+        if "\x00" in prompt:
+            notify(sid, "[消息包含非法空字符（NUL），未发送]\n")
+            return {"stopReason": "end_turn"}
+        if len(prompt) > MAX_PROMPT_CHARS:
+            notify(sid, f"[消息太长（超过 {MAX_PROMPT_CHARS} 字符），未发送；请精简后再试]\n")
+            return {"stopReason": "end_turn"}
+        if sess.get("mode", "").lower() in READONLY_MODES:
+            prompt = (
+                "[权限模式：只读。FreeHand 无沙箱，请勿写入、修改、删除文件或运行有副作用的命令；"
+                "只做阅读、分析和回答。]\n" + prompt
+            )
+        model = sess.get("model")
+        if not valid_model_value(model):
+            model = read_current_model()
+        return {"stopReason": _run_freehand_turn(sid, sess, token, prompt, model)}
+
+    if method == "session/cancel":
+        sid = params.get("sessionId")
+        entry = _cancel_locked(sid)
+        if entry is not None:
+            threading.Thread(target=kill_tree, args=(entry[0],), daemon=True).start()
+            send({"jsonrpc": "2.0", "id": entry[1]["rid"], "result": {"stopReason": "cancelled"}})
+        return {}
+
+    if method == "session/close":
+        sid = params.get("sessionId")
+        entry = _cancel_locked(sid)
+        if entry is not None:
+            threading.Thread(target=kill_tree, args=(entry[0],), daemon=True).start()
+            send({"jsonrpc": "2.0", "id": entry[1]["rid"], "result": {"stopReason": "cancelled"}})
+        sessions.pop(sid, None)
+        _save_state()
+        return {}
+
+    # 兼容旧 ACP 客户端（只通过 session/set_model、session/set_mode 切模型/模式）
+    if method == "session/set_model":
+        sid = params.get("sessionId")
+        value = str(params.get("modelId") or "").strip()
+        if valid_sid(sid) and valid_model_value(value):
+            sess = sessions.setdefault(sid, {"cwd": os.getcwd(), "mode": "read-only",
+                                             "model": read_current_model()})
+            sess["model"] = value
+            save_current_model(value)
+            _touch(sid)
+            _save_state()
+            dbg(f"SET_MODEL_LEGACY sid={sid} model={value}")
+        return {}
+
+    if method == "session/set_mode":
+        sid = params.get("sessionId")
+        value = str(params.get("modeId") or "")
+        if valid_sid(sid):
+            sess = sessions.setdefault(sid, {"cwd": os.getcwd(), "mode": "read-only",
+                                             "model": read_current_model()})
+            sess["mode"] = value if valid_mode_value(value) else "read-only"
+            _touch(sid)
+            _save_state()
+        return {}
+
+    return None
+
+
+def _cancel_locked(sid):
+    with runtime_lock:
+        proc = active.pop(sid, None)
+        entry = pending_prompts.pop(sid, None)
+    return (proc, entry) if entry is not None else None
+
+
+def cancel_session(sid):
+    """DS Bot 的 session/cancel 是无 id 通知；必须在 3s 内回原 prompt 的 JSON-RPC，否则被判 wedged。"""
+    entry = _cancel_locked(sid)
+    if entry is None:
+        return
+    threading.Thread(target=kill_tree, args=(entry[0],), daemon=True).start()
+    send({"jsonrpc": "2.0", "id": entry[1]["rid"], "result": {"stopReason": "cancelled"}})
+
+
+def dispatch(msg, token=None):
+    rid = msg["id"]
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if not isinstance(params, dict):
+        params = {}
+    sid = params.get("sessionId")
+    is_prompt = method == "session/prompt" and valid_sid(sid)
+    if isinstance(sid, str) and sid and not valid_sid(sid):
+        error_reply(rid, -32602, "invalid sessionId")
+        return
+    try:
+        result = handle(msg, token)
+        if is_prompt:
+            with runtime_lock:
+                entry = pending_prompts.get(sid)
+                if not entry or entry.get("token") != token:
+                    return  # cancel/close 已经提前回过这条 prompt
+                pending_prompts.pop(sid, None)
+        if result is None:
+            error_reply(rid, -32601, "method not found")
+        else:
+            send({"jsonrpc": "2.0", "id": rid, "result": result})
+    except Exception as exc:
+        dbg(f"DISPATCH_ERR method={method} err={type(exc).__name__}: {exc}\n{traceback.format_exc(limit=4)}")
+        if is_prompt:
+            with runtime_lock:
+                entry = pending_prompts.get(sid)
+                if entry and entry.get("token") == token:
+                    pending_prompts.pop(sid, None)
+        try:
+            error_reply(rid, -32603, "internal error")
+        except Exception:
+            pass
+
+
+def main():
+    try:
+        sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace", newline="\n")
+    except Exception:
+        pass
+    _load_state()
+    try:
+        for line in sys.stdin:
+            if CLOSED.is_set():
+                break
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except Exception as exc:
+                dbg(f"BAD_JSON {type(exc).__name__}: {line[:200]}")
+                send({"jsonrpc": "2.0", "id": None,
+                      "error": {"code": -32700, "message": "parse error"}})
+                continue
+            if not isinstance(msg, dict):
+                send({"jsonrpc": "2.0", "id": None,
+                      "error": {"code": -32600, "message": "invalid request"}})
+                continue
+            method = msg.get("method")
+            if not isinstance(method, str) or not method:
+                continue
+            params = msg.get("params") or {}
+            sid = params.get("sessionId") if isinstance(params, dict) else None
+            if "id" not in msg:
+                if method == "session/cancel" and valid_sid(sid):
+                    cancel_session(sid)
+                continue
+            rid = msg.get("id")
+            if isinstance(rid, bool) or not isinstance(rid, (str, int)):
+                send({"jsonrpc": "2.0", "id": None,
+                      "error": {"code": -32600, "message": "invalid request id"}})
+                continue
+            if isinstance(sid, str) and sid and not valid_sid(sid):
+                error_reply(rid, -32602, "invalid sessionId")
+                continue
+            if method == "session/prompt" and valid_sid(sid):
+                token = uuid.uuid4().hex
+                with runtime_lock:
+                    if pending_prompts.get(sid) is not None:
+                        error_reply(rid, -32000, "session busy: a prompt is already running")
+                        continue
+                    pending_prompts[sid] = {"rid": rid, "token": token}
+                threading.Thread(target=dispatch, args=(msg, token), daemon=True).start()
+                continue
+            threading.Thread(target=dispatch, args=(msg,), daemon=True).start()
+    finally:
+        CLOSED.set()
+        with runtime_lock:
+            procs = list(active.values())
+            active.clear()
+            pending_prompts.clear()
+        for proc in procs:
+            kill_tree(proc)
+
+
+if __name__ == "__main__":
+    main()

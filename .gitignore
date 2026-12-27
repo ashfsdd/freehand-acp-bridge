@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+*.log
+*.log.1
+*.tmp
+.env
+.venv/
+bridge-home/
+bridge-sessions.json
+*.local.json
+dist/
+build/
