@@ -6,7 +6,7 @@ License: MIT · Platform: Windows · Python: 3.10+ · Dependencies: none (standa
 
 > If you find this project useful, please consider giving it a Star — Issues and PRs are welcome too. Let's make this open-source project even better together.
 
-Chinese documentation: [README.zh-CN.md](README.zh-CN.md)
+中文文档：[README.zh-CN.md](README.zh-CN.md)
 
 ## Why this exists
 
@@ -147,6 +147,8 @@ python -m unittest discover -s tests -v
 
 The tests are offline: they start a mock model gateway on a random local port and drive the bridge over ACP exactly like DS Bot, without calling a real model or spending credits. A local FreeHand install is required (the suite is skipped otherwise).
 
+Continuous integration: copy [`examples/github-actions-ci.yml`](examples/github-actions-ci.yml) to `.github/workflows/ci.yml` to run syntax checks and the test suite on GitHub Actions (pushing workflow files requires a token with the `workflow` scope).
+
 ## Known limitations
 
 - Text only (`promptCapabilities.image=false`); no MCP server, terminal or filesystem ACP extensions.
@@ -160,10 +162,10 @@ The tests are offline: they start a mock model gateway on a random local port an
 bridge.py               main program (single file, stdlib only)
 freehand-acp.cmd        optional command-line wrapper (py -3 or FREEHAND_BRIDGE_PYTHON)
 install.ps1             Windows install / DS Bot registration helper
-examples/               configuration and DS Bot local-agent examples
+examples/               configuration, DS Bot local-agent and CI template examples
 tests/test_bridge.py    offline unittest suite
 README.md               English documentation (this file)
-README.zh-CN.md         Chinese documentation (same content)
+README.zh-CN.md         中文文档（内容与英文版一致）
 LICENSE                 MIT
 ```
 

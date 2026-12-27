@@ -1,0 +1,29 @@
+# GitHub Actions CI template.
+# To enable it, copy this file to .github/workflows/ci.yml and push.
+# Pushing files under .github/workflows requires a GitHub token with the `workflow` scope
+# (gh auth refresh -h github.com -s workflow).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Syntax check
+        run: python -m py_compile bridge.py tests/test_bridge.py tests/test_helpers.py
+      - name: Helper tests
+        run: python tests/test_helpers.py -v
+      - name: Bridge tests (need a local FreeHand install; skipped on CI)
+        run: python tests/test_bridge.py -v
