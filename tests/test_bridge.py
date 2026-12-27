@@ -26,11 +26,10 @@ BRIDGE = REPO / "bridge.py"
 
 CATALOG = {
     "data": [
-        {"id": "group/free-first", "display_name": "free-first", "pricing": {"prompt": "0", "completion": "0"}},
-        {"id": "group/new-group", "display_name": "new-group"},
-        {"id": "auto/new-free", "display_name": "New Free", "pricing": {"prompt": "0", "completion": "0"}},
-        {"id": "auto/paid-x", "display_name": "Paid X", "pricing": {"prompt": "0.1", "completion": "0.2"}},
-        {"id": "other/ignored", "display_name": "ignored", "pricing": {"prompt": "0", "completion": "0"}},
+        {"id": "test-model-a", "display_name": "Test Model A", "pricing": {"prompt": "0", "completion": "0"}},
+        {"id": "org/model-b", "display_name": "Model B"},
+        {"id": "plain-model-c", "display_name": "Model C", "pricing": {"prompt": "0.1", "completion": "0.2"}},
+        {"id": "vendor/route-model", "display_name": "Routed Model"},
     ]
 }
 
@@ -55,6 +54,11 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.endswith("/models"):
+            if self.headers.get("Authorization") != "Bearer test-key":
+                self.send_response(401)
+                self.end_headers()
+                self.wfile.write(b'{"error":"unauthorized"}')
+                return
             body = json.dumps(CATALOG).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -83,6 +87,20 @@ class MockHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
+        if self.path.rstrip("/").endswith("/chat/completions"):
+            # OpenAI-compatible Chat Completions streaming (provider: openai-chat)
+            chunks = [
+                {"id": "chatcmpl-mock", "object": "chat.completion.chunk", "created": 0, "model": "mock",
+                 "choices": [{"index": 0, "delta": {"role": "assistant", "content": "BRIDGE_OK"}, "finish_reason": None}]},
+                {"id": "chatcmpl-mock", "object": "chat.completion.chunk", "created": 0, "model": "mock",
+                 "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                 "usage": {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13}},
+            ]
+            for chunk in chunks:
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+            return
         events = [
             ("response.output_text.delta", {"type": "response.output_text.delta", "delta": "BRIDGE_OK"}),
             ("response.output_item.done", {"type": "response.output_item.done",
@@ -108,15 +126,19 @@ class BridgeClient:
         self.debug_log = self.home / "bridge-debug.log"
         (self.home / "config.json").write_text(json.dumps({
             "provider": "openai-chat",
-            "auth": "none",
-            "model": "group/free-first",
+            "auth": "api_key",
+            "model": "test-model-a",
             "api_base": api_base,
-            "gateway": {"api_base": api_base, "api_key_env": "MAGPIE_GATEWAY_KEY"},
-            "connections": {"magpie": {"name": "magpie", "config": {
-                "gateway": {"api_base": api_base, "api_key_env": "MAGPIE_GATEWAY_KEY"},
-                "model": "group/free-first"}}},
+            "api_key_env": "TEST_API_KEY",
+            "active_connection": "local",
+            "connections": {"local": {"name": "local", "config": {
+                "provider": "openai-chat",
+                "auth": "api_key",
+                "model": "test-model-a",
+                "api_base": api_base,
+                "api_key_env": "TEST_API_KEY"}}},
         }, ensure_ascii=False, indent=2), encoding="utf-8")
-        (self.home / "auth.json").write_text(json.dumps({"api_keys": {"MAGPIE_GATEWAY_KEY": "test-key"}}),
+        (self.home / "auth.json").write_text(json.dumps({"api_keys": {"TEST_API_KEY": "test-key"}}),
                                              encoding="utf-8")
         env = os.environ.copy()
         if bridge_home_env:
@@ -252,26 +274,38 @@ class BridgeTests(unittest.TestCase):
         self.assertLess(time.time() - t0, 5)
         opts = reply["result"]["configOptions"]
         model = next(o for o in opts if o["id"] == "model")
-        self.assertEqual(model["currentValue"], "group/free-first")
+        self.assertEqual(model["currentValue"], "test-model-a")
         vals = [o["value"] for o in model["options"]]
         names = {o["value"]: o["name"] for o in model["options"]}
-        self.assertIn("group/new-group", vals)
-        self.assertIn("auto/new-free", vals)
-        self.assertIn("免费", names["auto/new-free"])
-        self.assertIn("付费", names["auto/paid-x"])
-        self.assertNotIn("other/ignored", vals)
+        # Every model returned by an OpenAI-compatible endpoint is listed, regardless of prefix.
+        self.assertEqual(set(vals), {"test-model-a", "org/model-b", "plain-model-c", "vendor/route-model"})
+        self.assertIn("免费", names["test-model-a"])
+        self.assertIn("按量", names["plain-model-c"])
+        self.assertEqual(names["org/model-b"], "Model B")
+        self.assertTrue((c.home / "bridge-models.json").is_file())
+        self.assertFalse((c.home / "models.json").exists())
+
+    def test_manual_model_list(self):
+        c = self.start(extra_env={"FREEHAND_BRIDGE_MODELS": "local-a, local-b"})
+        reply, _ = c.new_session()
+        model = next(o for o in reply["result"]["configOptions"] if o["id"] == "model")
+        vals = [o["value"] for o in model["options"]]
+        self.assertIn("local-a", vals)
+        self.assertIn("local-b", vals)
+        self.assertEqual(model["currentValue"], "test-model-a")
 
     def test_switch_model_and_channels(self):
         c = self.start()
         reply, _ = c.new_session()
         sid = reply["result"]["sessionId"]
         c.request({"jsonrpc": "2.0", "id": 10, "method": "session/set_config_option",
-                   "params": {"sessionId": sid, "configId": "model", "value": "auto/new-free"}})
+                   "params": {"sessionId": sid, "configId": "model", "value": "plain-model-c"}})
         r = c.read_reply(10, 15)
         model = next(o for o in r["result"]["configOptions"] if o["id"] == "model")
-        self.assertEqual(model["currentValue"], "auto/new-free")
+        self.assertEqual(model["currentValue"], "plain-model-c")
         saved = json.loads((c.home / "config.json").read_text(encoding="utf-8"))
-        self.assertEqual(saved["model"], "auto/new-free")
+        self.assertEqual(saved["model"], "plain-model-c")
+        self.assertEqual(saved["connections"]["local"]["config"]["model"], "plain-model-c")
         c.chunks.clear()
         c.request({"jsonrpc": "2.0", "id": 11, "method": "session/prompt",
                    "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "只回复 OK"}]}})
@@ -281,7 +315,7 @@ class BridgeTests(unittest.TestCase):
         thoughts = "".join(t for k, t in c.chunks if k == "agent_thought_chunk")
         self.assertEqual(msgs.strip(), "BRIDGE_OK")
         self.assertIn("处理中", thoughts)
-        self.assertEqual(c.read_log()[-1]["model"], "auto/new-free")
+        self.assertEqual(c.read_log()[-1]["model"], "plain-model-c")
 
     def test_resume_after_restart(self):
         c = self.start()
@@ -300,7 +334,7 @@ class BridgeTests(unittest.TestCase):
                     "params": {"sessionId": sid, "cwd": os.path.expanduser("~")}})
         r = c2.read_reply(20, 15)
         self.assertEqual(next(o for o in r["result"]["configOptions"] if o["id"] == "model")["currentValue"],
-                         "group/free-first")
+                         "test-model-a")
         c2.request({"jsonrpc": "2.0", "id": 21, "method": "session/prompt",
                     "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "第二轮"}]}})
         c2.read_reply(21, 60)
@@ -342,20 +376,20 @@ class BridgeTests(unittest.TestCase):
                    "params": {"sessionId": sid, "configId": "model", "value": "-bad-model"}})
         r = c.read_reply(50, 15)
         self.assertEqual(next(o for o in r["result"]["configOptions"] if o["id"] == "model")["currentValue"],
-                         "group/free-first")
+                         "test-model-a")
         c.request({"jsonrpc": "2.0", "id": 51, "method": "session/set_config_option",
                    "params": {"sessionId": sid, "configId": "mode", "value": "hacker"}})
         r = c.read_reply(51, 15)
         self.assertEqual(next(o for o in r["result"]["configOptions"] if o["id"] == "mode")["currentValue"],
                          "read-only")
         c.request({"jsonrpc": "2.0", "id": 52, "method": "session/set_model",
-                   "params": {"sessionId": sid, "modelId": "auto/paid-x"}})
+                   "params": {"sessionId": sid, "modelId": "plain-model-c"}})
         self.assertEqual(c.read_reply(52, 15)["result"], {})
         c.request({"jsonrpc": "2.0", "id": 53, "method": "session/set_mode",
                    "params": {"sessionId": sid, "modeId": "workspace-write"}})
         self.assertEqual(c.read_reply(53, 15)["result"], {})
         state = json.loads((c.home / "bridge-sessions.json").read_text(encoding="utf-8"))
-        self.assertEqual(state[sid]["model"], "auto/paid-x")
+        self.assertEqual(state[sid]["model"], "plain-model-c")
         self.assertEqual(state[sid]["mode"], "workspace-write")
 
     def test_inherited_freehand_home_is_ignored(self):
