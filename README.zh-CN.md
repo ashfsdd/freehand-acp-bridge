@@ -1,5 +1,10 @@
 # freehand-acp-bridge
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+[![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4.svg)](#环境要求)
+[![Latest release](https://img.shields.io/github/v/release/ashfsdd/freehand-acp-bridge?color=6f42c1)](https://github.com/ashfsdd/freehand-acp-bridge/releases)
+
 **一个 ACP（Agent Client Protocol，智能体客户端协议）stdio 桥接程序：让 DS Bot 和其它 ACP 客户端在原生 Windows 上直接使用 FreeHand CLI，不需要 WSL。**
 
 许可证：MIT · 平台：Windows · Python：3.10+ · 依赖：无（仅标准库）
@@ -7,6 +12,8 @@
 > 如果觉得项目好用，欢迎点个 Star；也欢迎提交 Issues 和 PR，一起把这个开源项目做得更好。
 
 English documentation: [README.md](README.md)
+
+![工作原理：DS Bot 等 ACP 客户端通过 stdio 连接 bridge.py；bridge.py 每轮调用一次原生 Windows 上的 FreeHand CLI；FreeHand 请求 Magpie 网关，同时桥接从网关读取实时模型列表。](docs/assets/architecture.svg)
 
 ## 为什么需要它
 
@@ -163,7 +170,11 @@ bridge.py               主程序（单文件，纯标准库）
 freehand-acp.cmd        可选的命令行包装（py -3 或 FREEHAND_BRIDGE_PYTHON）
 install.ps1             Windows 安装 / DS Bot 注册辅助脚本
 examples/               配置、DS Bot 本地 Agent 示例与 CI 模板
-tests/test_bridge.py    离线 unittest 测试
+docs/assets/            两版 README 共用的架构图
+tests/                  离线 unittest 测试（桥接 + 辅助函数）
+.github/ISSUE_TEMPLATE/ Issue 表单模板与 Discussions 入口
+CONTRIBUTING.md         参与贡献指南
+SECURITY.md             安全问题私下报告方式
 README.md               English documentation (same content)
 README.zh-CN.md         中文文档（本文件）
 LICENSE                 MIT
@@ -171,9 +182,10 @@ LICENSE                 MIT
 
 ## 参与贡献
 
-欢迎提交 Issue 和 Pull Request！
+欢迎在 [GitHub Discussions](https://github.com/ashfsdd/freehand-acp-bridge/discussions) 提问或分享你的客户端配置，也欢迎提交 Issue 和 Pull Request！
 
-- **Issue**：请附上操作系统版本、Python 版本、FreeHand 版本、DS Bot 版本、桥接版本以及复现步骤。桥接问题请设置 `FREEHAND_BRIDGE_DEBUG=1`，并附上 `bridge-debug.log` 里相关的（已脱敏）日志。
+- **问题与讨论**：在 Discussions 里说明你用的客户端、桥接配置和已经试过的步骤。
+- **Issue**：请附上操作系统版本、Python 版本、FreeHand 版本、DS Bot 版本、桥接版本以及复现步骤。桥接问题请设置 `FREEHAND_BRIDGE_DEBUG=1`，并附上 `bridge-debug.log` 里相关的（已脱敏）日志；更多说明见 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 - **Pull Request**：先 fork 仓库、建一个主题分支，运行 `python -m unittest discover -s tests -v`，并说明改了什么、怎么验证。保持 `bridge.py` 为单文件、无第三方依赖。如果行为有变化，请同时更新 `README.md` 和 `README.zh-CN.md`，保持两者一致。
 - **请勿提交**密钥、令牌、个人路径、`bridge-home`、日志或本机状态文件。
 - 提交贡献即表示你同意以 MIT 许可证授权你的贡献。

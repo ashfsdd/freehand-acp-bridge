@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions, setups and ideas
+    url: https://github.com/ashfsdd/freehand-acp-bridge/discussions
+    about: Ask a question, share the ACP client you use, or suggest an idea in Discussions.
+  - name: Report a security vulnerability privately
+    url: https://github.com/ashfsdd/freehand-acp-bridge/security/advisories/new
+    about: Please do not report security problems in public issues.
