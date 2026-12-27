@@ -4,13 +4,14 @@ No WSL/Linux required, no FreeHand desktop app required. Uses `freehand -p --jso
 for streaming JSON events so DS Bot sees continuous activity and never hits its
 10-minute local-agent idle timeout on upstream model retries.
 
-v7 (portable, publishable release):
+v7.1 (provider-agnostic) + v7 (portable, publishable release):
   - stdio is UTF-8 byte-level (works even when the parent gives Python an ASCII/GBK pipe)
-  - model list is fetched live from the Magpie gateway's OpenAI-compatible
-    /v1/models (60 s cache), falling back to the local models.json snapshot.
-    Add or change a model in Magpie and it appears in DS Bot's picker without
-    touching this file; the selected value is stored in bridge-home/config.json
-    and passed to FreeHand as `--model <value>`.
+  - uses whatever FreeHand is already configured with (account sign-in, API-key provider,
+    or any OpenAI-compatible endpoint / gateway). The model picker reads, in order:
+    explicit `FREEHAND_BRIDGE_MODELS`, the active connection's saved model list, an
+    optional live `GET <api_base>/models` call, FreeHand's cached `models.json`, and
+    the current model from `config.json`. None of these is required: if no model is
+    known the bridge omits `--model` and lets FreeHand use its own default.
   - progress notices go through `agent_thought_chunk` (not chat text)
   - session -> FreeHand session mapping is persisted so a restarted bridge can
     still resume the same FreeHand conversation on `session/load`
@@ -19,9 +20,8 @@ v7 (portable, publishable release):
     with auto-detection, nothing user-specific hard-coded
   - legacy ACP compatibility: session/set_model and session/set_mode
 
-Add-model workflow: Magpie (add provider/model or routing group) -> gateway
-GET /v1/models lists it -> DS Bot picks it (wait for the 60 s cache or reopen
-the session / restart the bridge). No code change needed.
+Changing models needs no code change: change the model in FreeHand's own settings, or
+pass it in with FREEHAND_BRIDGE_MODELS / pick one that your endpoint lists.
 
 Security notes: FreeHand has no sandbox; the read-only mode is a prompt-level
 soft guard only. Provider API keys are not forwarded to FreeHand unless
@@ -41,7 +41,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = "7.0.0"
+__version__ = "7.1.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 USER_HOME = os.path.expanduser("~")
 SYSTEM_FREEHAND_HOME = os.environ.get("FREEHAND_HOME") or ""
@@ -93,17 +93,18 @@ try:
     os.makedirs(FREEHAND_HOME, exist_ok=True)
 except Exception:
     pass
-ENV_FILE = os.environ.get("FREEHAND_BRIDGE_ENV_FILE") or os.path.join(USER_HOME, ".dsh", ".env")
+ENV_FILE = os.environ.get("FREEHAND_BRIDGE_ENV_FILE") or ""
 DEBUG_LOG = os.path.join(FREEHAND_HOME, "bridge-debug.log")
 CONFIG_FILE = os.path.join(FREEHAND_HOME, "config.json")
 MODELS_FILE = os.path.join(FREEHAND_HOME, "models.json")
+MODELS_SNAPSHOT_FILE = os.path.join(FREEHAND_HOME, "bridge-models.json")
 AUTH_FILE = os.path.join(FREEHAND_HOME, "auth.json")
 STATE_FILE = os.path.join(FREEHAND_HOME, "bridge-sessions.json")
-DEFAULT_MODEL = os.environ.get("FREEHAND_BRIDGE_DEFAULT_MODEL") or "group/free-first"
+DEFAULT_MODEL = os.environ.get("FREEHAND_BRIDGE_DEFAULT_MODEL") or ""
 MODELS_CACHE_TTL = 60
 GATEWAY_TIMEOUT = 3
 MAX_PROMPT_CHARS = 16000
-MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$")
+MODEL_RE = re.compile(r"^(?!-)[A-Za-z0-9@][A-Za-z0-9._:/@+\-]{0,199}$")
 SID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 FH_SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MODE_VALUES = {"read-only", "workspace-write", "danger-full-access"}
@@ -159,9 +160,9 @@ ENV_ALLOW = (
     "PATH", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP",
     "SYSTEMROOT", "COMSPEC", "WINDIR", "SYSTEMDRIVE", "PATHEXT", "PROGRAMDATA",
     "LANG", "LC_ALL", "FREEHAND_BASH",
-    "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "MAGPIE_GATEWAY_KEY",
+    "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR",
 )
-PROVIDER_KEY_VARS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "MAGPIE_API_BASE")
+PROVIDER_KEY_VARS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY")
 
 sessions = {}
 active = {}
@@ -250,37 +251,96 @@ def _write_json_atomic(path, data):
             pass
 
 
-def _gateway_base():
+def _settings():
     cfg = _read_json(CONFIG_FILE, {})
-    if isinstance(cfg, dict):
-        base = cfg.get("api_base")
-        if not isinstance(base, str) or not base:
-            gw = cfg.get("gateway")
-            base = gw.get("api_base") if isinstance(gw, dict) else None
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _active_connection(cfg):
+    conns = cfg.get("connections")
+    active = cfg.get("active_connection")
+    if isinstance(conns, dict) and isinstance(active, str):
+        conn = conns.get(active)
+        if isinstance(conn, dict):
+            return conn
+    return {}
+
+
+def _active_conn_config(cfg):
+    conf = _active_connection(cfg).get("config")
+    return conf if isinstance(conf, dict) else {}
+
+
+def _models_key_env(cfg=None):
+    """Environment variable FreeHand would use for the active provider (any name, not vendor-specific)."""
+    cfg = _settings() if cfg is None else cfg
+    conf = _active_conn_config(cfg)
+    names = []
+    for gw in (cfg.get("gateway"), conf.get("gateway")):
+        if isinstance(gw, dict) and isinstance(gw.get("api_key_env"), str):
+            names.append(gw["api_key_env"])
+    names.extend([cfg.get("api_key_env"), conf.get("api_key_env")])
+    provider = str(conf.get("provider") or cfg.get("provider") or "openai-responses").lower()
+    if provider == "openai-responses":
+        names.append("OPENAI_API_KEY")
+    elif provider == "anthropic":
+        names.append("ANTHROPIC_API_KEY")
+    for name in names:
+        if isinstance(name, str) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+            return name
+    return ""
+
+
+def _models_base(cfg=None):
+    """Where optional GET /models discovery goes: env override, then the endpoint FreeHand is configured to use."""
+    override = (os.environ.get("FREEHAND_BRIDGE_MODELS_BASE")
+                or os.environ.get("FREEHAND_BRIDGE_GATEWAY_BASE"))
+    if override:
+        return override.rstrip("/")
+    cfg = _settings() if cfg is None else cfg
+    conf = _active_conn_config(cfg)
+    provider = str(conf.get("provider") or cfg.get("provider") or "openai-responses").lower()
+    if provider == "anthropic":
+        return ""  # Anthropic's /models uses other headers; rely on FreeHand's saved list / manual list
+    for holder in (cfg, conf):
+        gw = holder.get("gateway")
+        if isinstance(gw, dict) and isinstance(gw.get("api_base"), str) and gw["api_base"]:
+            return gw["api_base"].rstrip("/")
+    for holder in (cfg, conf):
+        base = holder.get("api_base")
         if isinstance(base, str) and base:
             return base.rstrip("/")
-    return os.environ.get("FREEHAND_BRIDGE_GATEWAY_BASE", "http://127.0.0.1:3425/v1").rstrip("/")
+    return ""
 
 
-def _gateway_key():
-    key = os.environ.get("MAGPIE_GATEWAY_KEY")
-    if not key:
-        auth = _read_json(AUTH_FILE, {})
-        keys = auth.get("api_keys") if isinstance(auth, dict) else None
-        if isinstance(keys, dict):
-            key = keys.get("MAGPIE_GATEWAY_KEY")
-    return key or "magpie"
+def _models_key(cfg=None):
+    override = os.environ.get("FREEHAND_BRIDGE_MODELS_KEY")
+    if override:
+        return override
+    cfg = _settings() if cfg is None else cfg
+    name = _models_key_env(cfg)
+    if not name:
+        return ""
+    value = os.environ.get(name)
+    if value:
+        return value
+    auth = _read_json(AUTH_FILE, {})
+    keys = auth.get("api_keys") if isinstance(auth, dict) else None
+    if isinstance(keys, dict) and isinstance(keys.get(name), str):
+        return keys[name]
+    return ""
 
 
-def _label_for(value, name, free, is_group):
+def _label_for(value, name, free=None):
     name = name or value
-    if value == DEFAULT_MODEL:
-        return f"{name}（免费优先，默认）" if "free" in value.lower() else f"{name}（默认）"
-    if is_group:
-        return f"{name}（路由组，可能含付费兜底）"
-    if free:
-        return f"{name}（免费）"
-    return f"{name}（按量，可能付费）"
+    suffix = []
+    if DEFAULT_MODEL and value == DEFAULT_MODEL:
+        suffix.append("默认")
+    if free is True:
+        suffix.append("免费")
+    elif free is False:
+        suffix.append("按量")
+    return f"{name}（{'，'.join(suffix)}）" if suffix else name
 
 
 def _is_zero_price(value):
@@ -311,46 +371,41 @@ def _has_free_hint(value, name):
     return "free" in low_v or "免费" in low_v or "free" in low_n or "免费" in low_n
 
 
-def _items_from_gateway(entries):
+def _items_from_entries(entries):
+    """Normalize model rows from any OpenAI-style /models payload, saved list or cache (no vendor filter)."""
     items = []
+    seen = set()
     for entry in entries or []:
-        if not isinstance(entry, dict):
+        if isinstance(entry, str):
+            info = {}
+            value, name = entry, entry
+        elif isinstance(entry, dict):
+            info = entry
+            value = entry.get("id") or entry.get("value")
+            name = entry.get("display_name") or entry.get("name") or value
+        else:
             continue
-        value = entry.get("id")
-        if not isinstance(value, str) or not (value.startswith("group/") or value.startswith("auto/")):
+        if not valid_model_value(value):
             continue
-        name = str(entry.get("display_name") or entry.get("name") or value)
-        free = _free_by_pricing(entry)
-        if free is None:
-            free = _has_free_hint(value, name)
-        items.append({"value": value, "name": name, "free": bool(free),
-                      "group": value.startswith("group/"),
-                      "context_window": entry.get("context_window") or entry.get("context_length")})
+        value = str(value)
+        name = str(name or value)
+        if value in seen:
+            continue
+        seen.add(value)
+        free = _free_by_pricing(info)
+        if free is None and _has_free_hint(value, name):
+            free = True
+        items.append({"value": value, "name": name, "free": free})
     return items
 
 
 def _persist_models_snapshot(items):
-    """把网关最新列表合并进 models.json（保留其他渠道条目），作为网关不可达时的回退缓存。"""
+    """Cache the last successful /models response in bridge-models.json (never rewrites FreeHand's models.json)."""
     if not items:
         return
-    exists = os.path.isfile(MODELS_FILE)
-    data = _read_json(MODELS_FILE, None) if exists else {}
-    if exists and not isinstance(data, dict):
-        return
-    models = data.get("models") if isinstance(data, dict) else {}
-    if not isinstance(models, dict):
-        return
-    merged = {}
-    for item in items:
-        entry = {"display_name": item.get("name") or item["value"]}
-        if item.get("context_window"):
-            entry["context_window"] = item["context_window"]
-        merged[item["value"]] = entry
-    for key, entry in models.items():
-        if isinstance(key, str) and not (key.startswith("group/") or key.startswith("auto/")):
-            merged[key] = entry
+    rows = [{"id": it["value"], "display_name": it["name"], "free": it.get("free")} for it in items]
     try:
-        _write_json_atomic(MODELS_FILE, {"fetched": time.time(), "models": merged})
+        _write_json_atomic(MODELS_SNAPSHOT_FILE, {"fetched": time.time(), "models": rows})
     except Exception as exc:
         dbg(f"SAVE_MODELS_FAIL {type(exc).__name__}: {exc}")
 
@@ -360,67 +415,115 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _fetch_gateway_models():
-    """从 Magpie 网关 /v1/models 实时拉取；失败返回空列表交给本地缓存兜底。"""
-    url = _gateway_base() + "/models"
+def _manual_models():
+    raw = os.environ.get("FREEHAND_BRIDGE_MODELS")
+    if not raw:
+        return []
+    return _items_from_entries([p.strip() for p in re.split(r"[,;\n]", raw) if p.strip()])
+
+
+def _saved_connection_models(cfg):
+    models = _active_connection(cfg).get("models")
+    if isinstance(models, list):
+        return _items_from_entries([m for m in models if isinstance(m, str)])
+    return []
+
+
+def _fetch_models(base, key=""):
+    """Optional live discovery from any OpenAI-compatible GET <base>/models; failures fall back to local lists."""
+    url = base.rstrip("/") + "/models"
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme not in ("http", "https"):
-        raise ValueError("gateway URL must be http(s)")
+        raise ValueError("model endpoint URL must be http(s)")
     if parsed.scheme == "http" and parsed.hostname not in ("127.0.0.1", "localhost", "::1"):
-        raise ValueError("plain http gateway only allowed on localhost")
-    req = urllib.request.Request(url, headers={
-        "Authorization": f"Bearer {_gateway_key()}",
-        "Accept": "application/json",
-    })
+        raise ValueError("plain http model endpoint only allowed on localhost")
+    headers = {"Accept": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    req = urllib.request.Request(url, headers=headers)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     with opener.open(req, timeout=GATEWAY_TIMEOUT) as resp:
         data = json.loads(resp.read(1_000_000).decode("utf-8", "replace"))
     if not isinstance(data, dict):
         return []
     if isinstance(data.get("data"), list):
-        return _items_from_gateway(data["data"])
+        return _items_from_entries(data["data"])
     models = data.get("models")
+    if isinstance(models, list):
+        return _items_from_entries(models)
     if isinstance(models, dict):
         rows = []
-        for key, info in models.items():
-            if isinstance(key, str):
-                rows.append({"id": key, "display_name": (info or {}).get("display_name")
-                             if isinstance(info, dict) else key})
-        return _items_from_gateway(rows)
+        for key_id, info in models.items():
+            if isinstance(key_id, str):
+                rows.append({"id": key_id,
+                             "display_name": (info or {}).get("display_name")
+                             if isinstance(info, dict) else key_id})
+        return _items_from_entries(rows)
     return []
 
 
-def _cached_models():
+def _snapshot_models():
+    data = _read_json(MODELS_SNAPSHOT_FILE, {})
+    models = data.get("models") if isinstance(data, dict) else None
+    if isinstance(models, list):
+        return _items_from_entries(models)
+    return []
+
+
+def _freehand_cached_models():
     data = _read_json(MODELS_FILE, {})
     models = data.get("models") if isinstance(data, dict) else None
     rows = []
     if isinstance(models, dict):
-        for key, info in models.items():
-            if isinstance(key, str):
-                rows.append({"id": key, "display_name": (info or {}).get("display_name")
-                             if isinstance(info, dict) else key})
-    return _items_from_gateway(rows)
+        for key_id, info in models.items():
+            if isinstance(key_id, str):
+                rows.append({"id": key_id, "display_name": (info or {}).get("display_name")
+                             if isinstance(info, dict) else key_id})
+    return _items_from_entries(rows)
 
 
-def _all_model_items():
+def _cached_models():
+    return _snapshot_models() or _freehand_cached_models()
+
+
+def _apply_model_filter(items):
+    pattern = os.environ.get("FREEHAND_BRIDGE_MODEL_FILTER")
+    if not pattern:
+        return items
+    try:
+        rx = re.compile(pattern)
+    except re.error as exc:
+        dbg(f"MODEL_FILTER_INVALID {exc}")
+        return items
+    return [it for it in items if rx.search(it["value"]) or rx.search(it["name"])]
+
+
+def _all_model_items(cfg=None):
+    """Model list precedence: FREEHAND_BRIDGE_MODELS -> saved connection list -> GET /models -> caches."""
     with model_lock:
         now = time.time()
-        if models_cache["items"] and now - models_cache["at"] < MODELS_CACHE_TTL:
+        if models_cache["at"] and now - models_cache["at"] < MODELS_CACHE_TTL:
             return list(models_cache["items"])
-        items = []
-        try:
-            items = _fetch_gateway_models()
-        except urllib.error.HTTPError as exc:
-            dbg(f"GATEWAY_MODELS_HTTP {exc.code}")
-        except Exception as exc:
-            dbg(f"GATEWAY_MODELS_FAIL {type(exc).__name__}: {exc}")
-        if items:
-            _persist_models_snapshot(items)
-        else:
-            items = _cached_models()
-        if items:
-            models_cache["items"] = items
-            models_cache["at"] = now
+        cfg = _settings() if cfg is None else cfg
+        items = _manual_models()
+        if not items:
+            items = _saved_connection_models(cfg)
+        if not items:
+            base = _models_base(cfg)
+            if base:
+                try:
+                    items = _fetch_models(base, _models_key(cfg))
+                except urllib.error.HTTPError as exc:
+                    dbg(f"MODELS_HTTP {exc.code}")
+                except Exception as exc:
+                    dbg(f"MODELS_FAIL {type(exc).__name__}: {exc}")
+                if items:
+                    _persist_models_snapshot(items)
+            if not items:
+                items = _cached_models()
+        items = _apply_model_filter(items)
+        models_cache["items"] = items
+        models_cache["at"] = now
         return list(items)
 
 
@@ -441,9 +544,17 @@ def valid_fh_session(value):
 
 
 def read_current_model():
-    cfg = _read_json(CONFIG_FILE, {})
-    model = cfg.get("model") if isinstance(cfg, dict) else None
-    return model if valid_model_value(model) else DEFAULT_MODEL
+    """Model from FreeHand's config (env fallback), then the first available picker model; "" means FreeHand default."""
+    cfg = _settings()
+    conf = _active_conn_config(cfg)
+    for candidate in (cfg.get("model"), conf.get("model"), DEFAULT_MODEL):
+        if valid_model_value(candidate):
+            return str(candidate)
+    try:
+        choices = model_choices("")
+    except Exception:
+        choices = []
+    return choices[0][0] if choices else ""
 
 
 def _read_config_strict():
@@ -465,12 +576,12 @@ def save_current_model(value):
             dbg("SAVE_MODEL_SKIP config unreadable")
             return False
         cfg["model"] = value
-        conns = cfg.get("connections")
-        if isinstance(conns, dict) and isinstance(conns.get("magpie"), dict):
-            conn_cfg = conns["magpie"].get("config")
+        conn = _active_connection(cfg)
+        if conn:
+            conn_cfg = conn.get("config")
             if not isinstance(conn_cfg, dict):
                 conn_cfg = {}
-                conns["magpie"]["config"] = conn_cfg
+                conn["config"] = conn_cfg
             conn_cfg["model"] = value
         try:
             _write_json_atomic(CONFIG_FILE, cfg)
@@ -493,14 +604,16 @@ def model_choices(current):
         if key in seen:
             continue
         seen.add(key)
-        choices.append((key, _label_for(key, item["name"], item.get("free"), item.get("group"))))
+        choices.append((key, _label_for(key, item["name"], item.get("free"))))
     if current and current not in seen:
-        choices.insert(0, (current, _label_for(current, current, _has_free_hint(current, current),
-                                               current.startswith("group/"))))
+        free = True if _has_free_hint(current, current) else None
+        choices.insert(0, (current, _label_for(current, current, free)))
     return choices
 
 
 def model_option(current):
+    if not current:
+        return None  # no known model: omit the option instead of forcing a wrong --model value
     options = [{"value": k, "name": n} for k, n in model_choices(current)]
     return {"id": "model", "name": "模型", "type": "select", "currentValue": current, "options": options}
 
@@ -510,7 +623,11 @@ def mode_option(value):
 
 
 def config_options(mode, model):
-    return [mode_option(mode), model_option(model)]
+    options = [mode_option(mode)]
+    mo = model_option(model)
+    if mo is not None:
+        options.append(mo)
+    return options
 
 
 def _touch(sid):
@@ -598,6 +715,48 @@ def text_of_prompt(prompt):
     return "\n".join(parts).strip()
 
 
+def _configured_key_envs(cfg):
+    """Environment variables the active FreeHand config may use for credentials (deduplicated, in order)."""
+    conf = _active_conn_config(cfg)
+    explicit = []
+    for holder in (cfg, conf):
+        gw = holder.get("gateway")
+        if isinstance(gw, dict) and isinstance(gw.get("api_key_env"), str):
+            explicit.append(gw["api_key_env"])
+        if isinstance(holder.get("api_key_env"), str):
+            explicit.append(holder["api_key_env"])
+    if not explicit:
+        provider = str(conf.get("provider") or cfg.get("provider") or "openai-responses").lower()
+        if provider == "openai-responses":
+            explicit.append("OPENAI_API_KEY")
+        elif provider == "anthropic":
+            explicit.append("ANTHROPIC_API_KEY")
+    names, seen = [], set()
+    for name in explicit:
+        if isinstance(name, str) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name) and name not in seen:
+            seen.add(name)
+            names.append(name)
+    return names
+
+
+def _read_env_file(path):
+    values = {}
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fp:
+            for line in fp:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                name, value = line.split("=", 1)
+                name = name.strip()
+                if name.startswith("export "):
+                    name = name[7:].strip()
+                values[name] = value.strip().strip('"').strip("'")
+    except Exception:
+        pass
+    return values
+
+
 def clean_env():
     env = {k: os.environ[k] for k in ENV_ALLOW if k in os.environ}
     env["FREEHAND_HOME"] = FREEHAND_HOME
@@ -605,15 +764,13 @@ def clean_env():
     env["PYTHONIOENCODING"] = "utf-8"
     env.pop("ELECTRON_RUN_AS_NODE", None)
     env.pop("NODE_OPTIONS", None)
-    if "MAGPIE_GATEWAY_KEY" not in env and os.path.isfile(ENV_FILE):
-        try:
-            with open(ENV_FILE, encoding="utf-8", errors="ignore") as fp:
-                for line in fp:
-                    if line.startswith("MAGPIE_GATEWAY_KEY="):
-                        env["MAGPIE_GATEWAY_KEY"] = line.split("=", 1)[1].strip().strip('"').strip("'")
-                        break
-        except Exception:
-            pass
+    file_values = _read_env_file(ENV_FILE) if ENV_FILE and os.path.isfile(ENV_FILE) else {}
+    # Only credentials referenced by the active FreeHand config are forwarded, whatever their names are.
+    for name in _configured_key_envs(_settings()):
+        if name in os.environ:
+            env[name] = os.environ[name]
+        elif name in file_values:
+            env[name] = file_values[name]
     if PASS_PROVIDER_KEYS:
         for key in PROVIDER_KEY_VARS:
             if key in os.environ:
@@ -632,9 +789,11 @@ def _run_freehand_turn(sid, sess, token, prompt, model):
     if not os.path.isdir(cwd):
         cwd = os.path.expanduser("~")
     if prompt.startswith("-"):
-        cmd = [FREEHAND, "--json", f"--print={prompt}", "--model", model]
+        cmd = [FREEHAND, "--json", f"--print={prompt}"]
     else:
-        cmd = [FREEHAND, "--json", "-p", prompt, "--model", model]
+        cmd = [FREEHAND, "--json", "-p", prompt]
+    if valid_model_value(model):
+        cmd += ["--model", model]
     fh_session = sess.get("fh_session")
     if valid_fh_session(fh_session):
         cmd += ["--resume", fh_session]
@@ -657,7 +816,7 @@ def _run_freehand_turn(sid, sess, token, prompt, model):
             kill_tree(proc)
             return "cancelled"
         active[sid] = proc
-    dbg(f"START pid={proc.pid} home={FREEHAND_HOME} model={model} cwd={cwd} "
+    dbg(f"START pid={proc.pid} home={FREEHAND_HOME} model={model or '-'} cwd={cwd} "
         f"resume={fh_session or '-'} prompt_len={len(prompt)}")
     timed_out = [False]
     got_text = [False]

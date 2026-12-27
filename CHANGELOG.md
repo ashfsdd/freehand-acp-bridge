@@ -1,0 +1,37 @@
+# Changelog
+
+## 7.1.0 — 2026-12-27
+
+Provider-agnostic model handling and setup. No preferred model service or extra gateway is required.
+
+### Changed
+
+- The model picker no longer filters for any vendor-specific prefix. It reads, in order:
+  `FREEHAND_BRIDGE_MODELS`, the active FreeHand connection's saved model list, an optional
+  OpenAI-compatible `GET <api_base>/models`, FreeHand's cached `models.json`, and the current model.
+- The hard-coded default model was removed. If no model is configured, the bridge omits `--model`
+  and lets FreeHand use its own default.
+- `install.ps1` now copies your existing FreeHand `config.json`, `auth.json` and `models.json` into
+  the isolated `bridge-home` (only missing files). It no longer writes a provider-specific config
+  or placeholder key, and stops with instructions if FreeHand is not configured yet.
+- `save_current_model` updates the active connection generically (any connection name), not just
+  one vendor's connection key.
+- The bridge forwards only the credential environment variables referenced by the active FreeHand
+  config (`api_key_env`, `gateway.api_key_env`, or the provider default `OPENAI_API_KEY` /
+  `ANTHROPIC_API_KEY`). `FREEHAND_BRIDGE_PASS_PROVIDER_KEYS=1` still forces both common keys.
+- Live model-list results are cached in `bridge-models.json`; FreeHand's own `models.json` is no
+  longer rewritten.
+- `FREEHAND_BRIDGE_ENV_FILE` has no implicit `.dsh/.env` default; set it explicitly if you want
+  credentials loaded from a file.
+- New optional variables: `FREEHAND_BRIDGE_MODELS`, `FREEHAND_BRIDGE_MODELS_BASE`,
+  `FREEHAND_BRIDGE_MODELS_KEY`, `FREEHAND_BRIDGE_MODEL_FILTER`. The old
+  `FREEHAND_BRIDGE_GATEWAY_BASE` name is still accepted as an alias.
+- Model-id validation now accepts common provider formats such as `@scope/model`, `org/model` and
+  `llama3:8b` (still rejects values starting with `-`).
+- Documentation, diagrams, examples and tests were updated; the tests use a generic
+  OpenAI-compatible mock endpoint in both Chat Completions and Responses formats.
+
+## 7.0.0 — 2026-12-27
+
+- Initial public release: ACP v1 stdio bridge for the native Windows FreeHand CLI, live model
+  picker, resumable sessions, cancel handling, isolated data directory, offline test suite.

@@ -1,25 +1,9 @@
 {
   "provider": "openai-chat",
-  "model": "group/free-first",
-  "api_base": "http://127.0.0.1:3425/v1",
-  "auth": "none",
-  "active_connection": "magpie",
-  "context_window": 1048576,
+  "model": "your-model-id",
+  "api_base": "https://api.example.com/v1",
+  "api_key_env": "MY_API_KEY",
+  "auth": "api_key",
   "reasoning_effort": "low",
-  "gateway": {
-    "api_base": "http://127.0.0.1:3425/v1",
-    "api_key_env": "MAGPIE_GATEWAY_KEY"
-  },
-  "connections": {
-    "magpie": {
-      "name": "magpie",
-      "config": {
-        "gateway": {
-          "api_base": "http://127.0.0.1:3425/v1",
-          "api_key_env": "MAGPIE_GATEWAY_KEY"
-        },
-        "model": "group/free-first"
-      }
-    }
-  }
+  "context_window": 128000
 }

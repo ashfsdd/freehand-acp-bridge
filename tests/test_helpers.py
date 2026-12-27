@@ -38,18 +38,71 @@ class HelperTests(unittest.TestCase):
         self.assertIsNone(bridge._free_by_pricing({}))
         self.assertIsNone(bridge._free_by_pricing({"pricing": {"prompt": "", "completion": ""}}))
 
-    def test_items_from_gateway_filter_and_labels(self):
+    def test_valid_model_value_generic_ids(self):
+        for value in ("gpt-4o-mini", "claude-sonnet-4", "openai/gpt-4o", "@cf/meta/llama-3",
+                      "llama3:8b", "anthropic.claude-v2"):
+            self.assertTrue(bridge.valid_model_value(value), value)
+        self.assertFalse(bridge.valid_model_value("--model"))
+
+    def test_items_from_entries_and_labels(self):
         rows = [
-            {"id": "group/new-group", "display_name": "New"},
-            {"id": "auto/new-free", "display_name": "NF", "pricing": {"prompt": "0", "completion": "0"}},
+            {"id": "route/model-a", "display_name": "Routed A"},
+            {"id": "model-free", "display_name": "Free One", "pricing": {"prompt": "0", "completion": "0"}},
             {"id": "other/x", "display_name": "X"},
+            {"id": "paid-model", "display_name": "Paid", "pricing": {"prompt": "0.1", "completion": "0"}},
+            "plain-id",
         ]
-        items = bridge._items_from_gateway(rows)
-        self.assertEqual([i["value"] for i in items], ["group/new-group", "auto/new-free"])
-        self.assertTrue(items[1]["free"])
-        self.assertIn("路由组", bridge._label_for("group/new-group", "New", False, True))
-        self.assertIn("免费", bridge._label_for("auto/new-free", "NF", True, False))
-        self.assertIn("付费", bridge._label_for("auto/paid", "Paid", False, False))
+        items = bridge._items_from_entries(rows)
+        self.assertEqual([i["value"] for i in items],
+                         ["route/model-a", "model-free", "other/x", "paid-model", "plain-id"])
+        flags = {i["value"]: i["free"] for i in items}
+        self.assertIsNone(flags["route/model-a"])
+        self.assertIs(flags["model-free"], True)
+        self.assertIsNone(flags["other/x"])
+        self.assertIs(flags["paid-model"], False)
+        self.assertEqual(bridge._label_for("route/model-a", "Routed A", None), "Routed A")
+        self.assertIn("免费", bridge._label_for("model-free", "Free One", True))
+        self.assertIn("按量", bridge._label_for("paid-model", "Paid", False))
+
+    def test_configured_key_envs(self):
+        self.assertEqual(bridge._configured_key_envs({
+            "provider": "openai-chat", "api_key_env": "MY_CUSTOM_KEY"}), ["MY_CUSTOM_KEY"])
+        self.assertEqual(bridge._configured_key_envs({
+            "provider": "openai-chat",
+            "gateway": {"api_base": "http://127.0.0.1:4000/v1", "api_key_env": "LOCAL_GW_KEY"},
+            "api_key_env": "OTHER_KEY"}), ["LOCAL_GW_KEY", "OTHER_KEY"])
+        self.assertEqual(bridge._configured_key_envs({"provider": "openai-responses"}), ["OPENAI_API_KEY"])
+        self.assertEqual(bridge._configured_key_envs({"provider": "anthropic"}), ["ANTHROPIC_API_KEY"])
+        self.assertEqual(bridge._configured_key_envs({"provider": "openai-chat"}), [])
+
+    def test_models_base_prefers_config_then_env(self):
+        old_base = os.environ.pop("FREEHAND_BRIDGE_MODELS_BASE", None)
+        old_alias = os.environ.pop("FREEHAND_BRIDGE_GATEWAY_BASE", None)
+        try:
+            cfg = {"provider": "openai-chat", "api_base": "https://api.example.com/v1"}
+            self.assertEqual(bridge._models_base(cfg), "https://api.example.com/v1")
+            self.assertEqual(bridge._models_base({
+                "provider": "openai-chat",
+                "gateway": {"api_base": "http://127.0.0.1:4000/v1/"}}), "http://127.0.0.1:4000/v1")
+            self.assertEqual(bridge._models_base({"provider": "anthropic", "api_base": "https://api.anthropic.com"}), "")
+            os.environ["FREEHAND_BRIDGE_MODELS_BASE"] = "https://models.example.com/v1/"
+            self.assertEqual(bridge._models_base(cfg), "https://models.example.com/v1")
+        finally:
+            os.environ.pop("FREEHAND_BRIDGE_MODELS_BASE", None)
+            if old_base is not None:
+                os.environ["FREEHAND_BRIDGE_MODELS_BASE"] = old_base
+            if old_alias is not None:
+                os.environ["FREEHAND_BRIDGE_GATEWAY_BASE"] = old_alias
+
+    def test_saved_connection_models_and_missing_model_option(self):
+        cfg = {"active_connection": "c1", "connections": {"c1": {
+            "name": "my endpoint", "config": {"provider": "anthropic", "model": "claude-sonnet-4"},
+            "models": ["claude-sonnet-4", "claude-haiku-4"]}}}
+        self.assertEqual([i["value"] for i in bridge._saved_connection_models(cfg)],
+                         ["claude-sonnet-4", "claude-haiku-4"])
+        self.assertIsNone(bridge.model_option(""))
+        opts = bridge.config_options("read-only", "")
+        self.assertEqual([o["id"] for o in opts], ["mode"])
 
     def test_pick_bridge_home_rules(self):
         root = tempfile.mkdtemp(prefix="fhab-helpers-")
