@@ -1,5 +1,6 @@
-# GitHub Actions CI template.
-# To enable it, copy this file to .github/workflows/ci.yml and push.
+# GitHub Actions CI for freehand-acp-bridge.
+# This workflow is active in .github/workflows/ci.yml and mirrored in examples/github-actions-ci.yml
+# as a copy-ready template for forks or other ACP projects.
 # Pushing files under .github/workflows requires a GitHub token with the `workflow` scope
 # (gh auth refresh -h github.com -s workflow).
 name: CI

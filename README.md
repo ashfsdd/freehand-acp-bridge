@@ -4,6 +4,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4.svg)](#requirements)
 [![Latest release](https://img.shields.io/github/v/release/ashfsdd/freehand-acp-bridge?color=6f42c1)](https://github.com/ashfsdd/freehand-acp-bridge/releases)
+[![CI](https://github.com/ashfsdd/freehand-acp-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/ashfsdd/freehand-acp-bridge/actions/workflows/ci.yml)
 
 **An ACP (Agent Client Protocol) stdio bridge that lets DS Bot and other ACP clients use the native Windows FreeHand CLI — no WSL required.**
 
@@ -169,7 +170,7 @@ python -m unittest discover -s tests -v
 
 The tests are offline: they start a mock OpenAI-compatible model endpoint on a random local port (serving both Chat Completions and Responses formats) and drive the bridge over ACP exactly like DS Bot, without calling a real model or spending credits. A local FreeHand install is required for the bridge tests; helper tests run without it (the suite is skipped only if no FreeHand is found).
 
-Continuous integration: copy [`examples/github-actions-ci.yml`](examples/github-actions-ci.yml) to `.github/workflows/ci.yml` to run syntax checks and the test suite on GitHub Actions (pushing workflow files requires a token with the `workflow` scope).
+Continuous integration: this repository runs syntax checks and the test suite on GitHub Actions via [`.github/workflows/ci.yml`](.github/workflows/ci.yml); the same file is kept as [`examples/github-actions-ci.yml`](examples/github-actions-ci.yml) so forks or other ACP projects can copy it (pushing workflow files requires a token with the `workflow` scope).
 
 ## Known limitations
 

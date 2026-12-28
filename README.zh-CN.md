@@ -4,6 +4,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4.svg)](#环境要求)
 [![Latest release](https://img.shields.io/github/v/release/ashfsdd/freehand-acp-bridge?color=6f42c1)](https://github.com/ashfsdd/freehand-acp-bridge/releases)
+[![CI](https://github.com/ashfsdd/freehand-acp-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/ashfsdd/freehand-acp-bridge/actions/workflows/ci.yml)
 
 **一个 ACP（Agent Client Protocol，智能体客户端协议）stdio 桥接程序：让 DS Bot 和其它 ACP 客户端在原生 Windows 上直接使用 FreeHand CLI，不需要 WSL。**
 
@@ -169,7 +170,7 @@ python -m unittest discover -s tests -v
 
 测试是离线的：在随机本地端口启动一个假的 OpenAI 兼容模型端点（同时模拟 Chat Completions 与 Responses 两种格式），完全按 DS Bot 的 ACP 方式驱动桥接，不调用真实模型、不花额度。桥接测试需要本机已安装 FreeHand；辅助函数测试不需要（只有在找不到 FreeHand 时整组测试才会跳过）。
 
-持续集成：把 [`examples/github-actions-ci.yml`](examples/github-actions-ci.yml) 复制为 `.github/workflows/ci.yml`，即可在 GitHub Actions 上运行语法检查和测试（推送 workflow 文件需要带 `workflow` 权限的令牌）。
+持续集成：本仓库已通过 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 GitHub Actions 上运行语法检查和测试；同一份内容保留在 [`examples/github-actions-ci.yml`](examples/github-actions-ci.yml)，方便 fork 或其他 ACP 项目复制使用（推送 workflow 文件需要带 `workflow` 权限的令牌）。
 
 ## 已知限制
 
