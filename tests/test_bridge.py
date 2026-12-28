@@ -11,6 +11,7 @@ runs on machines and CI runners without FreeHand. Set FREEHAND_TEST_FAKE=1 to
 force the fake. No real model API is called, so the tests cost nothing.
 """
 import atexit
+import base64
 import json
 import os
 import shutil
@@ -329,6 +330,27 @@ class BridgeTests(unittest.TestCase):
         self.assertIn("local-a", vals)
         self.assertIn("local-b", vals)
         self.assertEqual(model["currentValue"], "test-model-a")
+
+    def test_image_prompt_forwarded(self):
+        if "fhab-fake" not in str(self.freehand):
+            self.skipTest("image forwarding e2e is asserted with the bundled fake CLI; real FreeHand is verified separately")
+        c = self.start()
+        init = c.initialize()
+        caps = init["result"]["agentCapabilities"]["promptCapabilities"]
+        self.assertIs(caps.get("image"), True)
+        reply, _ = c.new_session()
+        sid = reply["result"]["sessionId"]
+        png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+        self.assertTrue(base64.b64decode(png_b64).startswith(b"\x89PNG\r\n\x1a\n"))
+        c.chunks.clear()
+        c.request({"jsonrpc": "2.0", "id": 13, "method": "session/prompt",
+                   "params": {"sessionId": sid, "prompt": [
+                       {"type": "text", "text": "这是什么图"},
+                       {"type": "image", "mimeType": "image/png", "data": png_b64}]}})
+        r = c.read_reply(13, 60)
+        self.assertEqual(r["result"]["stopReason"], "end_turn")
+        msgs = "".join(t for k, t in c.chunks if k == "agent_message_chunk")
+        self.assertEqual(msgs.strip(), "IMAGE_OK:1")
 
     def test_switch_model_and_channels(self):
         c = self.start()

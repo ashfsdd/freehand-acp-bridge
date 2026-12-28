@@ -27,10 +27,13 @@ Security notes: FreeHand has no sandbox; the read-only mode is a prompt-level
 soft guard only. Provider API keys are not forwarded to FreeHand unless
 FREEHAND_BRIDGE_PASS_PROVIDER_KEYS=1 is set explicitly.
 """
+import base64
+import hashlib
 import json
 import os
 import re
 import shutil
+import tempfile
 import subprocess
 import sys
 import threading
@@ -41,7 +44,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = "7.1.2"
+__version__ = "7.2.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 USER_HOME = os.path.expanduser("~")
 SYSTEM_FREEHAND_HOME = os.environ.get("FREEHAND_HOME") or ""
@@ -104,6 +107,8 @@ DEFAULT_MODEL = os.environ.get("FREEHAND_BRIDGE_DEFAULT_MODEL") or ""
 MODELS_CACHE_TTL = 60
 GATEWAY_TIMEOUT = 3
 MAX_PROMPT_CHARS = 16000
+IMAGE_MAX_COUNT = 8
+IMAGE_MAX_BYTES = 16 * 1024 * 1024
 MODEL_RE = re.compile(r"^(?!-)[A-Za-z0-9@][A-Za-z0-9._:/@+\-]{0,199}$")
 SID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 FH_SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -720,17 +725,84 @@ def kill_tree(proc):
             pass
 
 
-def text_of_prompt(prompt):
+def _image_ext(data):
+    """File extension for a PNG/JPEG/GIF/WEBP signature; "" when the bytes are not a supported image."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if data[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ".webp"
+    return ""
+
+
+def prompt_parts(prompt):
+    """Split ACP prompt content blocks into (text, images, rejected_image_count).
+
+    DS Bot sends image blocks as {"type": "image", "mimeType": ..., "data": "<base64>"}."""
     if isinstance(prompt, str):
-        return prompt
-    parts = []
+        return prompt.strip(), [], 0
+    texts, images, rejected = [], [], 0
     for item in prompt or []:
-        if isinstance(item, dict):
-            if item.get("type") == "text" and isinstance(item.get("text"), str):
-                parts.append(item["text"])
-            elif isinstance(item.get("content"), dict) and item["content"].get("type") == "text":
-                parts.append(item["content"].get("text", ""))
-    return "\n".join(parts).strip()
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "text" and isinstance(item.get("text"), str):
+            texts.append(item["text"])
+        elif kind == "image":
+            data = item.get("data")
+            raw = b""
+            if isinstance(data, str) and len(data) <= IMAGE_MAX_BYTES * 2:
+                try:
+                    raw = base64.b64decode(data, validate=True)
+                except Exception:
+                    raw = b""
+            if raw and len(raw) <= IMAGE_MAX_BYTES and _image_ext(raw):
+                images.append(raw)
+            else:
+                rejected += 1
+        elif isinstance(item.get("content"), dict) and item["content"].get("type") == "text":
+            texts.append(item["content"].get("text", ""))
+    return "\n".join(texts).strip(), images, rejected
+
+
+def text_of_prompt(prompt):
+    return prompt_parts(prompt)[0]
+
+
+def _save_prompt_images(images):
+    """Write attached images to a shared temp folder FreeHand is allowed to read, content-addressed."""
+    folder = os.path.join(tempfile.gettempdir(), "freehand-acp-bridge", "images")
+    os.makedirs(folder, exist_ok=True)
+    paths = []
+    for raw in images:
+        name = hashlib.sha256(raw).hexdigest()[:24] + _image_ext(raw)
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+            try:
+                with open(tmp, "wb") as fp:
+                    fp.write(raw)
+                os.replace(tmp, path)
+            finally:
+                if os.path.exists(tmp):
+                    try:
+                        os.remove(tmp)
+                    except Exception:
+                        pass
+        paths.append(path)
+    return paths
+
+
+def _image_prompt_note(paths):
+    """Headless FreeHand has no image flag; its system prompt already teaches the model to view an image by
+    adding it to transcript.json. Tell the model where the attached files are so it can do that first.
+    Kept on one line so Windows .cmd shims and other argv carriers keep the whole note intact."""
+    return (f"[用户在本条消息里附带了 {len(paths)} 张图片，已保存在本机："
+            + "；".join(paths)
+            + "。请先按你系统提示里的方法把这些图片加入你的上下文并查看，再回答下面的用户消息。]")
 
 
 def _configured_key_envs(cfg):
@@ -961,7 +1033,7 @@ def handle(msg, token=None):
                 "loadSession": True,
                 "mcpCapabilities": {"http": False},
                 "sessionCapabilities": {"load": {}, "close": {}},
-                "promptCapabilities": {"image": False},
+                "promptCapabilities": {"image": True},
             },
             "authMethods": [],
         }
@@ -1041,8 +1113,13 @@ def handle(msg, token=None):
                         active.pop(sid, None)
         if _is_cancelled(sid, token):
             return {"stopReason": "cancelled"}
-        prompt = text_of_prompt(params.get("prompt"))
-        if not prompt:
+        prompt, images, rejected = prompt_parts(params.get("prompt"))
+        if rejected:
+            notify(sid, f"[有 {rejected} 张图片格式不支持或超过 {IMAGE_MAX_BYTES // (1024 * 1024)}MB，未发送]\n")
+        if len(images) > IMAGE_MAX_COUNT:
+            notify(sid, f"[一条消息最多附带 {IMAGE_MAX_COUNT} 张图片，多余的未发送]\n")
+            images = images[:IMAGE_MAX_COUNT]
+        if not prompt and not images:
             return {"stopReason": "end_turn"}
         if "\x00" in prompt:
             notify(sid, "[消息包含非法空字符（NUL），未发送]\n")
@@ -1055,6 +1132,16 @@ def handle(msg, token=None):
                 "[权限模式：只读。FreeHand 无沙箱，请勿写入、修改、删除文件或运行有副作用的命令；"
                 "只做阅读、分析和回答。]\n" + prompt
             )
+        if images:
+            try:
+                paths = _save_prompt_images(images)
+            except Exception as exc:
+                dbg(f"IMAGE_SAVE_FAIL {type(exc).__name__}: {exc}")
+                notify(sid, "[图片保存失败，未发送；请重试或改用文字描述]\n")
+                return {"stopReason": "end_turn"}
+            dbg(f"IMAGES sid={sid} count={len(paths)}")
+            note = _image_prompt_note(paths)
+            prompt = note + ("\n" + prompt if prompt else "")
         model = sess.get("model")
         if not valid_model_value(model):
             model = read_current_model()

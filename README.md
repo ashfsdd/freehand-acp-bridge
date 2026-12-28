@@ -128,7 +128,7 @@ Minimal `config.json` example: [`examples/config.example.json`](examples/config.
 
 | Method | Notes |
 | --- | --- |
-| `initialize` | Returns protocol version, `loadSession: true`, `sessionCapabilities.load/close`, `promptCapabilities.image=false` |
+| `initialize` | Returns protocol version, `loadSession: true`, `sessionCapabilities.load/close`, `promptCapabilities.image=true` |
 | `authenticate` | No-op (FreeHand handles its own credentials) |
 | `session/new` | Creates a session and returns `mode` and (when a model is known) `model` `configOptions` |
 | `session/load` | Restores a session (model, mode and FreeHand session id from `bridge-sessions.json`) |
@@ -174,7 +174,7 @@ Continuous integration: this repository runs syntax checks and the full offline 
 
 ## Known limitations
 
-- Text only (`promptCapabilities.image=false`); no MCP server, terminal or filesystem ACP extensions.
+- Images: user-attached images are accepted (up to 8 per message, 16 MB each) and handed to FreeHand, which views them through its own transcript mechanism; no MCP server, terminal or filesystem ACP extensions.
 - Relies on FreeHand's `--json` event stream; if FreeHand changes the event shape, the parser may need an update.
 - Each user message starts one `freehand -p` process (continuations use `--resume`); cold start is about 1–3 seconds.
 - Live model discovery uses OpenAI-style `GET /v1/models`; providers with other auth schemes (for example Anthropic) rely on FreeHand's saved/cached list or `FREEHAND_BRIDGE_MODELS`.

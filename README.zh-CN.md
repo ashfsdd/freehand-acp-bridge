@@ -128,7 +128,7 @@ FreeHand 配置（bridge-home/config.json）            可选 GET <api_base>/mo
 
 | 方法 | 说明 |
 | --- | --- |
-| `initialize` | 返回协议版本、`loadSession: true`、`sessionCapabilities.load/close`、`promptCapabilities.image=false` |
+| `initialize` | 返回协议版本、`loadSession: true`、`sessionCapabilities.load/close`、`promptCapabilities.image=true` |
 | `authenticate` | 空实现（认证交给 FreeHand 自身配置） |
 | `session/new` | 新建会话，返回 `mode` 与（已知模型时）`model` 的 `configOptions` |
 | `session/load` | 恢复会话（从 `bridge-sessions.json` 恢复模型、模式和 FreeHand 会话 id） |
@@ -174,7 +174,7 @@ python -m unittest discover -s tests -v
 
 ## 已知限制
 
-- 仅支持文本（`promptCapabilities.image=false`）；不提供 MCP server、终端或文件系统等 ACP 扩展能力。
+- 支持图片：用户在消息里附带的图片会被接收（每条最多 8 张、每张 16 MB 以内）并交给 FreeHand，由它通过自己的 transcript 机制查看；不提供 MCP server、终端或文件系统等 ACP 扩展能力。
 - 依赖 FreeHand 的 `--json` 事件流；如果 FreeHand 改动事件结构，解析器可能需要同步更新。
 - 每条用户消息会启动一个 `freehand -p` 进程（续聊走 `--resume`），冷启动约 1–3 秒。
 - 实时模型发现只支持 OpenAI 风格的 `GET /v1/models`；认证方式不同的服务商（例如 Anthropic）请依赖 FreeHand 的保存/缓存列表或 `FREEHAND_BRIDGE_MODELS`。

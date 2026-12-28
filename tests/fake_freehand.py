@@ -12,6 +12,7 @@ tests runnable on machines (and CI runners) that do not have it.
 """
 import json
 import os
+import re
 import sys
 import urllib.request
 import uuid
@@ -105,6 +106,23 @@ def call_mock_gateway(cfg, model, prompt):
         pass
 
 
+def attached_images(prompt):
+    """None when the prompt carries no image note; otherwise how many listed files are readable images."""
+    if "已保存在本机" not in prompt or "附带了" not in prompt:
+        return None
+    paths = re.findall(r"(?:[A-Za-z]:\\|/)[^；\s\"'\]]+?\.(?:png|jpe?g|gif|webp)", prompt, re.I)
+    readable = 0
+    for path in paths:
+        try:
+            with open(path, "rb") as fp:
+                head = fp.read(16)
+            if head.startswith(b"\x89PNG\r\n\x1a\n") or head[:3] == b"\xff\xd8\xff" or head[:4] == b"RIFF":
+                readable += 1
+        except OSError:
+            pass
+    return readable
+
+
 def main():
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -114,10 +132,12 @@ def main():
     cfg = read_config()
     call_mock_gateway(cfg, model, prompt)
     session_id = resume or ("fh-" + uuid.uuid4().hex[:12])
+    images = attached_images(prompt)
+    reply = "IMAGE_OK:%d" % images if images is not None else "BRIDGE_OK"
     emit({"type": "session", "id": session_id})
     emit({"type": "model_call", "model": model or cfg.get("model") or ""})
-    emit({"type": "text", "delta": "BRIDGE_OK"})
-    emit({"type": "result", "status": "replied", "summary": "BRIDGE_OK"})
+    emit({"type": "text", "delta": reply})
+    emit({"type": "result", "status": "replied", "summary": reply})
     return 0
 
 

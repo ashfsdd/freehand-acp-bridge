@@ -1,5 +1,17 @@
 # Changelog
 
+## 7.2.0 — 2026-12-29
+
+### Added
+
+- Image input: the bridge now advertises `promptCapabilities.image=true` and accepts ACP image content
+  blocks in `session/prompt` (PNG/JPEG/GIF/WEBP, up to 8 images per message, 16 MB each). Each image is
+  saved to a shared temp file and listed in a short note prepended to the FreeHand prompt; FreeHand's
+  own system prompt already teaches the model to view a local image by adding it to `transcript.json`,
+  so the model opens the attachment first and then answers. Works with FreeHand's headless `-p` mode
+  on native Windows, where `freehand acp` is not available.
+- Offline tests now cover the image capability and forwarding path (9 bridge tests in total).
+
 ## 7.1.2 — 2026-12-28
 
 ### Fixed
