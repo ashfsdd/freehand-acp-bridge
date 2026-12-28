@@ -41,7 +41,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = "7.1.1"
+__version__ = "7.1.2"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 USER_HOME = os.path.expanduser("~")
 SYSTEM_FREEHAND_HOME = os.environ.get("FREEHAND_HOME") or ""
