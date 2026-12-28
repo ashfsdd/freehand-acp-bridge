@@ -90,7 +90,7 @@ FreeHand config (bridge-home/config.json)           optional GET <api_base>/mode
 
 - To change models, change them in FreeHand's own settings or in `bridge-home/config.json`; if your provider does not expose a model list, set `FREEHAND_BRIDGE_MODELS=model-a,model-b`. No bridge code changes are needed.
 - Live discovery is optional and only uses an OpenAI-compatible `GET <base>/models`. The base comes from `api_base` or `gateway.api_base` in `config.json` (skipped for providers such as Anthropic that need different `/models` headers); override it with `FREEHAND_BRIDGE_MODELS_BASE`. The bearer key is `FREEHAND_BRIDGE_MODELS_KEY` if set, otherwise the value of the `api_key_env` your config names (from the environment or `auth.json`). Plain `http://` is accepted only for loopback addresses; other hosts need `https://`; redirects are not followed.
-- `FREEHAND_BRIDGE_MODEL_FILTER` is an optional regular expression to shorten a long model list. The selected value is saved to `config.json` and passed to FreeHand as `--model`.
+- `FREEHAND_BRIDGE_MODEL_FILTER` is an optional regular expression to shorten a long model list. It can also be set per-install in `config.json` as `"acp_bridge": {"model_filter": "..."}` (the environment variable takes precedence); the selected value is saved to `config.json` and passed to FreeHand as `--model`.
 
 ## Environment variables
 
@@ -102,7 +102,7 @@ FreeHand config (bridge-home/config.json)           optional GET <api_base>/mode
 | `FREEHAND_BRIDGE_MODELS` | none | Comma-separated model IDs for the picker; useful when your provider has no `/v1/models` endpoint or you want a short fixed list |
 | `FREEHAND_BRIDGE_MODELS_BASE` | from `config.json` | Base URL for optional OpenAI-compatible `GET <base>/models` discovery (the old name `FREEHAND_BRIDGE_GATEWAY_BASE` is still accepted) |
 | `FREEHAND_BRIDGE_MODELS_KEY` | from `config.json` | Bearer key for model discovery; defaults to the environment variable or `auth.json` entry named by your config's `api_key_env` |
-| `FREEHAND_BRIDGE_MODEL_FILTER` | none | Optional regular expression; only matching model IDs or names appear in the picker |
+| `FREEHAND_BRIDGE_MODEL_FILTER` | from `config.json` (`acp_bridge.model_filter`) | Optional regular expression; only matching model IDs or names appear in the picker; this environment variable overrides the config setting |
 | `FREEHAND_BRIDGE_DEFAULT_MODEL` | none | Fallback model when `config.json` has no `model` |
 | `FREEHAND_BRIDGE_TIMEOUT` | `600` | Seconds of silence before a turn is aborted and its process tree killed |
 | `FREEHAND_BRIDGE_DEBUG` | off | Set to `1/true/yes/on` to write `bridge-debug.log` (redacted, 5 MB rotation) |
@@ -114,7 +114,7 @@ FreeHand config (bridge-home/config.json)           optional GET <api_base>/mode
 
 | File | Purpose |
 | --- | --- |
-| `config.json` | FreeHand settings used by the bridge (`provider`, `model`, `api_base`, `api_key_env`, `gateway`, `connections`, …). Switching models updates `model` and the active connection's `model`. |
+| `config.json` | FreeHand settings used by the bridge (`provider`, `model`, `api_base`, `api_key_env`, `gateway`, `connections`, …), plus optional `"acp_bridge": {"model_filter": "..."}`. Switching models updates `model` and the active connection's `model`. |
 | `auth.json` | FreeHand credentials: copied from your FreeHand data directory on first install, or saved with `freehand login` while `FREEHAND_HOME` points at `bridge-home`. There is no bridge-specific key. |
 | `models.json` | FreeHand's cached model list; read as a fallback for the picker and never overwritten by the bridge. |
 | `bridge-models.json` | Last successful `GET /models` response, used when the endpoint is offline. |

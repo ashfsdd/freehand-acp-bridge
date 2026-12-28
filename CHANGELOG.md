@@ -1,5 +1,11 @@
 # Changelog
 
+## 7.1.1 — 2026-12-28
+
+- Added a per-install model-list filter in `config.json`: `"acp_bridge": {"model_filter": "<regex>"}`.
+  The existing `FREEHAND_BRIDGE_MODEL_FILTER` environment variable still works and takes precedence.
+  This lets a client shorten the model picker without changing the client's environment or editing code.
+
 ## 7.1.0 — 2026-12-27
 
 Provider-agnostic model handling and setup. No preferred model service or extra gateway is required.

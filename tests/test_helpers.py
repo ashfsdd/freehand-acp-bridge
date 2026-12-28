@@ -104,6 +104,23 @@ class HelperTests(unittest.TestCase):
         opts = bridge.config_options("read-only", "")
         self.assertEqual([o["id"] for o in opts], ["mode"])
 
+    def test_model_filter_from_config_and_env_precedence(self):
+        old = os.environ.pop("FREEHAND_BRIDGE_MODEL_FILTER", None)
+        try:
+            items = [{"value": "group/free-first", "name": "free-first"},
+                     {"value": "auto/hy4-flash-free", "name": "HY4"},
+                     {"value": "gpt-4o-mini", "name": "GPT"}]
+            cfg = {"acp_bridge": {"model_filter": "^(group|auto)/"}}
+            self.assertEqual([i["value"] for i in bridge._apply_model_filter(items, cfg)],
+                             ["group/free-first", "auto/hy4-flash-free"])
+            os.environ["FREEHAND_BRIDGE_MODEL_FILTER"] = "^gpt-"
+            self.assertEqual([i["value"] for i in bridge._apply_model_filter(items, cfg)],
+                             ["gpt-4o-mini"])
+        finally:
+            os.environ.pop("FREEHAND_BRIDGE_MODEL_FILTER", None)
+            if old is not None:
+                os.environ["FREEHAND_BRIDGE_MODEL_FILTER"] = old
+
     def test_pick_bridge_home_rules(self):
         root = tempfile.mkdtemp(prefix="fhab-helpers-")
         old_bh = os.environ.pop("FREEHAND_BRIDGE_HOME", None)
