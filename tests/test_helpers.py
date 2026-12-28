@@ -116,6 +116,12 @@ class HelperTests(unittest.TestCase):
             os.environ["FREEHAND_BRIDGE_MODEL_FILTER"] = "^gpt-"
             self.assertEqual([i["value"] for i in bridge._apply_model_filter(items, cfg)],
                              ["gpt-4o-mini"])
+            # explicit FREEHAND_BRIDGE_MODELS list: config-file filter is bypassed, env filter still applies
+            self.assertEqual([i["value"] for i in bridge._apply_model_filter(items, cfg, explicit=True)],
+                             ["gpt-4o-mini"])
+            os.environ.pop("FREEHAND_BRIDGE_MODEL_FILTER", None)
+            self.assertEqual([i["value"] for i in bridge._apply_model_filter(items, cfg, explicit=True)],
+                             ["group/free-first", "auto/hy4-flash-free", "gpt-4o-mini"])
         finally:
             os.environ.pop("FREEHAND_BRIDGE_MODEL_FILTER", None)
             if old is not None:

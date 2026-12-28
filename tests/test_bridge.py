@@ -5,9 +5,12 @@ Run from the repo root:
 
 The tests spin up a tiny mock model gateway on a random local port and drive
 the bridge over ACP stdio exactly like DS Bot does. A locally installed
-FreeHand is required (set FREEHAND_BIN if auto-detection does not find it);
-no real model API is called, so the tests cost nothing.
+FreeHand is used when found (set FREEHAND_BIN to point at it); otherwise the
+bundled tests/fake_freehand.py stands in for the CLI, so the whole suite also
+runs on machines and CI runners without FreeHand. Set FREEHAND_TEST_FAKE=1 to
+force the fake. No real model API is called, so the tests cost nothing.
 """
+import atexit
 import json
 import os
 import shutil
@@ -23,6 +26,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 BRIDGE = REPO / "bridge.py"
+FAKE_FREEHAND = Path(__file__).resolve().parent / "fake_freehand.py"
 
 CATALOG = {
     "data": [
@@ -34,7 +38,27 @@ CATALOG = {
 }
 
 
+def _fake_freehand_launcher():
+    """Create an executable launcher for tests/fake_freehand.py (used when FreeHand is absent)."""
+    if not FAKE_FREEHAND.is_file():
+        return None
+    tmpdir = Path(tempfile.mkdtemp(prefix="fhab-fake-"))
+    atexit.register(shutil.rmtree, str(tmpdir), ignore_errors=True)
+    if os.name == "nt":
+        launcher = tmpdir / "freehand.cmd"
+        launcher.write_text('@echo off\r\n"{}" "{}" %*\r\n'.format(sys.executable, FAKE_FREEHAND),
+                            encoding="utf-8")
+    else:
+        launcher = tmpdir / "freehand"
+        launcher.write_text('#!/bin/sh\nexec "{}" "{}" "$@"\n'.format(sys.executable, FAKE_FREEHAND),
+                            encoding="utf-8")
+        launcher.chmod(0o755)
+    return str(launcher)
+
+
 def find_freehand_bin():
+    if os.environ.get("FREEHAND_TEST_FAKE", "").strip().lower() in ("1", "true", "yes", "on"):
+        return _fake_freehand_launcher()
     explicit = os.environ.get("FREEHAND_BIN")
     if explicit and os.path.isfile(explicit):
         return explicit
@@ -45,7 +69,7 @@ def find_freehand_bin():
         found = shutil.which(name)
         if found and found.lower().endswith(".exe"):
             return found
-    return None
+    return _fake_freehand_launcher()
 
 
 class MockHandler(BaseHTTPRequestHandler):
@@ -70,6 +94,12 @@ class MockHandler(BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_POST(self):
+        try:
+            self._post()
+        except (ConnectionError, OSError):
+            pass  # the client was cancelled/killed mid-request (cancel test); nothing to answer
+
+    def _post(self):
         n = int(self.headers.get("Content-Length", "0"))
         raw = self.rfile.read(n)
         try:
@@ -119,12 +149,13 @@ class MockHandler(BaseHTTPRequestHandler):
 class BridgeClient:
     """Starts one bridge child process on a temp bridge HOME and speaks ACP to it."""
 
-    def __init__(self, home, api_base, extra_env=None, freehand_bin=None, system_home=None, bridge_home_env=True):
+    def __init__(self, home, api_base, extra_env=None, freehand_bin=None, system_home=None,
+                 bridge_home_env=True, config_extra=None):
         self.home = Path(home)
         self.home.mkdir(parents=True, exist_ok=True)
         self.mock_log = self.home / "mock-requests.log"
         self.debug_log = self.home / "bridge-debug.log"
-        (self.home / "config.json").write_text(json.dumps({
+        cfg = {
             "provider": "openai-chat",
             "auth": "api_key",
             "model": "test-model-a",
@@ -137,7 +168,10 @@ class BridgeClient:
                 "model": "test-model-a",
                 "api_base": api_base,
                 "api_key_env": "TEST_API_KEY"}}},
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
+        }
+        if config_extra:
+            cfg.update(config_extra)
+        (self.home / "config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
         (self.home / "auth.json").write_text(json.dumps({"api_keys": {"TEST_API_KEY": "test-key"}}),
                                              encoding="utf-8")
         env = os.environ.copy()
@@ -235,7 +269,7 @@ class BridgeTests(unittest.TestCase):
     def setUpClass(cls):
         cls.freehand = find_freehand_bin()
         if not cls.freehand:
-            raise unittest.SkipTest("FreeHand not found; set FREEHAND_BIN to run the tests")
+            raise unittest.SkipTest("FreeHand CLI and tests/fake_freehand.py are both unavailable")
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), MockHandler)
         cls.port = cls.srv.server_address[1]
         cls.api_base = "http://127.0.0.1:%d/v1" % cls.port
@@ -258,10 +292,10 @@ class BridgeTests(unittest.TestCase):
             self.client.close()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def start(self, extra_env=None, home=None, system_home=None):
+    def start(self, extra_env=None, home=None, system_home=None, config_extra=None):
         self.client = BridgeClient(home or (self.tmp / "bridge-home"), self.api_base,
                                    extra_env=extra_env, freehand_bin=self.freehand,
-                                   system_home=system_home)
+                                   system_home=system_home, config_extra=config_extra)
         # MOCK_LOG is set by BridgeClient for the gateway process (shared env), point it at tmp
         os.environ["MOCK_LOG"] = str(self.client.mock_log)
         self.client.initialize()
@@ -286,7 +320,9 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse((c.home / "models.json").exists())
 
     def test_manual_model_list(self):
-        c = self.start(extra_env={"FREEHAND_BRIDGE_MODELS": "local-a, local-b"})
+        # The explicit list is used as-is: a config-file model_filter must not hide its entries.
+        c = self.start(extra_env={"FREEHAND_BRIDGE_MODELS": "local-a, local-b"},
+                       config_extra={"acp_bridge": {"model_filter": "^never-matches$"}})
         reply, _ = c.new_session()
         model = next(o for o in reply["result"]["configOptions"] if o["id"] == "model")
         vals = [o["value"] for o in model["options"]]

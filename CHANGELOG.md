@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A config-file `acp_bridge.model_filter` no longer hides models passed explicitly through
+  `FREEHAND_BRIDGE_MODELS`. The explicit list is already a hand-picked allow-list and is now used
+  verbatim; only the `FREEHAND_BRIDGE_MODEL_FILTER` environment variable still filters it (and that
+  variable continues to override the config setting for every model source).
+
+### Tests and CI
+
+- Added `tests/fake_freehand.py`, a small fake FreeHand CLI used automatically when no real
+  FreeHand is installed (`FREEHAND_TEST_FAKE=1` forces it). The 8 bridge tests now really run on
+  GitHub Actions instead of being skipped, so the workflow covers the full offline suite.
+- The mock gateway in the tests no longer prints a traceback when a cancelled request drops its
+  connection.
+
 ## 7.1.1 — 2026-12-28
 
 - Added a per-install model-list filter in `config.json`: `"acp_bridge": {"model_filter": "<regex>"}`.

@@ -91,7 +91,7 @@ FreeHand config (bridge-home/config.json)           optional GET <api_base>/mode
 
 - To change models, change them in FreeHand's own settings or in `bridge-home/config.json`; if your provider does not expose a model list, set `FREEHAND_BRIDGE_MODELS=model-a,model-b`. No bridge code changes are needed.
 - Live discovery is optional and only uses an OpenAI-compatible `GET <base>/models`. The base comes from `api_base` or `gateway.api_base` in `config.json` (skipped for providers such as Anthropic that need different `/models` headers); override it with `FREEHAND_BRIDGE_MODELS_BASE`. The bearer key is `FREEHAND_BRIDGE_MODELS_KEY` if set, otherwise the value of the `api_key_env` your config names (from the environment or `auth.json`). Plain `http://` is accepted only for loopback addresses; other hosts need `https://`; redirects are not followed.
-- `FREEHAND_BRIDGE_MODEL_FILTER` is an optional regular expression to shorten a long model list. It can also be set per-install in `config.json` as `"acp_bridge": {"model_filter": "..."}` (the environment variable takes precedence); the selected value is saved to `config.json` and passed to FreeHand as `--model`.
+- `FREEHAND_BRIDGE_MODEL_FILTER` is an optional regular expression to shorten a long model list. It can also be set per-install in `config.json` as `"acp_bridge": {"model_filter": "..."}` (the environment variable takes precedence and applies to every model source); the config-file filter only trims discovered/saved lists and never the explicit `FREEHAND_BRIDGE_MODELS` list, which is used verbatim. The selected value is saved to `config.json` and passed to FreeHand as `--model`.
 
 ## Environment variables
 
@@ -103,7 +103,7 @@ FreeHand config (bridge-home/config.json)           optional GET <api_base>/mode
 | `FREEHAND_BRIDGE_MODELS` | none | Comma-separated model IDs for the picker; useful when your provider has no `/v1/models` endpoint or you want a short fixed list |
 | `FREEHAND_BRIDGE_MODELS_BASE` | from `config.json` | Base URL for optional OpenAI-compatible `GET <base>/models` discovery (the old name `FREEHAND_BRIDGE_GATEWAY_BASE` is still accepted) |
 | `FREEHAND_BRIDGE_MODELS_KEY` | from `config.json` | Bearer key for model discovery; defaults to the environment variable or `auth.json` entry named by your config's `api_key_env` |
-| `FREEHAND_BRIDGE_MODEL_FILTER` | from `config.json` (`acp_bridge.model_filter`) | Optional regular expression; only matching model IDs or names appear in the picker; this environment variable overrides the config setting |
+| `FREEHAND_BRIDGE_MODEL_FILTER` | from `config.json` (`acp_bridge.model_filter`) | Optional regular expression; only matching model IDs or names appear in the picker; this environment variable overrides the config setting and also filters `FREEHAND_BRIDGE_MODELS` (the config-file value does not) |
 | `FREEHAND_BRIDGE_DEFAULT_MODEL` | none | Fallback model when `config.json` has no `model` |
 | `FREEHAND_BRIDGE_TIMEOUT` | `600` | Seconds of silence before a turn is aborted and its process tree killed |
 | `FREEHAND_BRIDGE_DEBUG` | off | Set to `1/true/yes/on` to write `bridge-debug.log` (redacted, 5 MB rotation) |
@@ -168,9 +168,9 @@ For deeper debugging, set `FREEHAND_BRIDGE_DEBUG=1`, restart DS Bot, and read `b
 python -m unittest discover -s tests -v
 ```
 
-The tests are offline: they start a mock OpenAI-compatible model endpoint on a random local port (serving both Chat Completions and Responses formats) and drive the bridge over ACP exactly like DS Bot, without calling a real model or spending credits. A local FreeHand install is required for the bridge tests; helper tests run without it (the suite is skipped only if no FreeHand is found).
+The tests are offline: they start a mock OpenAI-compatible model endpoint on a random local port (serving both Chat Completions and Responses formats) and drive the bridge over ACP exactly like DS Bot, without calling a real model or spending credits. The bridge tests use a locally installed FreeHand when present and otherwise fall back to a small bundled fake CLI (`tests/fake_freehand.py`, set `FREEHAND_TEST_FAKE=1` to force it), so the whole suite runs on any machine and on CI.
 
-Continuous integration: this repository runs syntax checks and the test suite on GitHub Actions via [`.github/workflows/ci.yml`](.github/workflows/ci.yml); the same file is kept as [`examples/github-actions-ci.yml`](examples/github-actions-ci.yml) so forks or other ACP projects can copy it (pushing workflow files requires a token with the `workflow` scope).
+Continuous integration: this repository runs syntax checks and the full offline test suite (helper tests plus the bridge tests) on GitHub Actions via [`.github/workflows/ci.yml`](.github/workflows/ci.yml); the same file is kept as [`examples/github-actions-ci.yml`](examples/github-actions-ci.yml) so forks or other ACP projects can copy it (pushing workflow files requires a token with the `workflow` scope).
 
 ## Known limitations
 

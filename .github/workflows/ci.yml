@@ -23,8 +23,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: Syntax check
-        run: python -m py_compile bridge.py tests/test_bridge.py tests/test_helpers.py
+        run: python -m py_compile bridge.py tests/test_bridge.py tests/test_helpers.py tests/fake_freehand.py
       - name: Helper tests
         run: python tests/test_helpers.py -v
-      - name: Bridge tests (need a local FreeHand install; skipped on CI)
+      - name: Bridge tests (real FreeHand if installed, otherwise the bundled fake CLI)
         run: python tests/test_bridge.py -v

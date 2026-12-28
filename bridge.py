@@ -499,8 +499,12 @@ def _model_filter_pattern(cfg=None):
     return ""
 
 
-def _apply_model_filter(items, cfg=None):
-    pattern = _model_filter_pattern(cfg)
+def _apply_model_filter(items, cfg=None, explicit=False):
+    """Shorten a model list. FREEHAND_BRIDGE_MODEL_FILTER applies to every source; the config-file
+    acp_bridge.model_filter only trims discovered/saved lists and never an explicit
+    FREEHAND_BRIDGE_MODELS list (which is already a hand-picked allow-list)."""
+    env_pattern = os.environ.get("FREEHAND_BRIDGE_MODEL_FILTER", "")
+    pattern = env_pattern or ("" if explicit else _model_filter_pattern(cfg))
     if not pattern:
         return items
     try:
@@ -519,6 +523,7 @@ def _all_model_items(cfg=None):
             return list(models_cache["items"])
         cfg = _settings() if cfg is None else cfg
         items = _manual_models()
+        explicit = bool(items)
         if not items:
             items = _saved_connection_models(cfg)
         if not items:
@@ -534,7 +539,7 @@ def _all_model_items(cfg=None):
                     _persist_models_snapshot(items)
             if not items:
                 items = _cached_models()
-        items = _apply_model_filter(items, cfg)
+        items = _apply_model_filter(items, cfg, explicit=explicit)
         models_cache["items"] = items
         models_cache["at"] = now
         return list(items)
