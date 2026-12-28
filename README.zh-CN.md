@@ -90,7 +90,7 @@ FreeHand 配置（bridge-home/config.json）            可选 GET <api_base>/mo
 
 - 换模型或加模型：在 FreeHand 自己的设置里改，或改 `bridge-home/config.json`；如果服务商不提供模型列表，就设 `FREEHAND_BRIDGE_MODELS=model-a,model-b`。不需要修改桥接代码。
 - 实时发现模型是可选的，只使用 OpenAI 兼容的 `GET <base>/models`。地址取自 `config.json` 的 `api_base` 或 `gateway.api_base`（Anthropic 等需要特殊 `/models` 请求头的服务商会跳过）；可用 `FREEHAND_BRIDGE_MODELS_BASE` 覆盖。Bearer 密钥优先用 `FREEHAND_BRIDGE_MODELS_KEY`，否则用配置里 `api_key_env` 指向的环境变量或 `auth.json` 里的值。明文 `http://` 只允许本机回环地址，其它主机必须用 `https://`，且不跟随重定向。
-- `FREEHAND_BRIDGE_MODEL_FILTER` 是可选的正则表达式，用来缩短很长的模型列表。选中的值会写回 `config.json`，并通过 `--model` 传给 FreeHand。
+- `FREEHAND_BRIDGE_MODEL_FILTER` 是可选的正则表达式，用来缩短很长的模型列表。也可在安装目录的 `config.json` 里写 `"acp_bridge": {"model_filter": "..."}`（环境变量优先级更高）；选中的值会写回 `config.json`，并通过 `--model` 传给 FreeHand。
 
 ## 环境变量
 
@@ -102,7 +102,7 @@ FreeHand 配置（bridge-home/config.json）            可选 GET <api_base>/mo
 | `FREEHAND_BRIDGE_MODELS` | 无 | 以逗号分隔的模型 ID，直接填入下拉框；服务商没有 `/v1/models` 或想保持简短列表时使用 |
 | `FREEHAND_BRIDGE_MODELS_BASE` | 取自 `config.json` | 可选的 OpenAI 兼容 `GET <base>/models` 发现地址（旧名 `FREEHAND_BRIDGE_GATEWAY_BASE` 仍兼容） |
 | `FREEHAND_BRIDGE_MODELS_KEY` | 取自 `config.json` | 模型发现请求的 Bearer 密钥；默认使用配置里 `api_key_env` 指向的环境变量或 `auth.json` 条目 |
-| `FREEHAND_BRIDGE_MODEL_FILTER` | 无 | 可选正则；只有匹配的模型 ID 或名称才出现在下拉框 |
+| `FREEHAND_BRIDGE_MODEL_FILTER` | 取自 `config.json`（`acp_bridge.model_filter`） | 可选正则；只有匹配的模型 ID 或名称才出现在下拉框；此环境变量优先级高于配置文件 |
 | `FREEHAND_BRIDGE_DEFAULT_MODEL` | 无 | `config.json` 没有 `model` 时的兜底模型 |
 | `FREEHAND_BRIDGE_TIMEOUT` | `600` | 单轮沉默超过该秒数后终止本轮并杀掉整棵进程树 |
 | `FREEHAND_BRIDGE_DEBUG` | 关闭 | 设为 `1/true/yes/on` 时写 `bridge-debug.log`（已脱敏，5 MB 轮转） |
@@ -114,7 +114,7 @@ FreeHand 配置（bridge-home/config.json）            可选 GET <api_base>/mo
 
 | 文件 | 用途 |
 | --- | --- |
-| `config.json` | 桥接使用的 FreeHand 配置（`provider`、`model`、`api_base`、`api_key_env`、`gateway`、`connections` 等）；切换模型会更新 `model` 和当前连接的 `model` |
+| `config.json` | 桥接使用的 FreeHand 配置（`provider`、`model`、`api_base`、`api_key_env`、`gateway`、`connections` 等），另可设置 `"acp_bridge": {"model_filter": "..."}` 缩短下拉列表；切换模型会更新 `model` 和当前连接的 `model` |
 | `auth.json` | FreeHand 凭据：首次安装时从你的 FreeHand 数据目录复制，或在 `FREEHAND_HOME` 指向 `bridge-home` 时用 `freehand login` 保存。没有单独的桥接密钥 |
 | `models.json` | FreeHand 缓存的模型列表；仅作为下拉框的回退来源，桥接不会覆盖它 |
 | `bridge-models.json` | 最近一次成功请求 `GET /models` 的结果，端点离线时回退使用 |

@@ -41,7 +41,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = "7.1.0"
+__version__ = "7.1.1"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 USER_HOME = os.path.expanduser("~")
 SYSTEM_FREEHAND_HOME = os.environ.get("FREEHAND_HOME") or ""
@@ -486,8 +486,21 @@ def _cached_models():
     return _snapshot_models() or _freehand_cached_models()
 
 
-def _apply_model_filter(items):
-    pattern = os.environ.get("FREEHAND_BRIDGE_MODEL_FILTER")
+def _model_filter_pattern(cfg=None):
+    env_pattern = os.environ.get("FREEHAND_BRIDGE_MODEL_FILTER")
+    if env_pattern:
+        return env_pattern
+    if isinstance(cfg, dict):
+        bridge_cfg = cfg.get("acp_bridge")
+        if isinstance(bridge_cfg, dict):
+            pattern = bridge_cfg.get("model_filter")
+            if isinstance(pattern, str) and pattern:
+                return pattern
+    return ""
+
+
+def _apply_model_filter(items, cfg=None):
+    pattern = _model_filter_pattern(cfg)
     if not pattern:
         return items
     try:
@@ -521,7 +534,7 @@ def _all_model_items(cfg=None):
                     _persist_models_snapshot(items)
             if not items:
                 items = _cached_models()
-        items = _apply_model_filter(items)
+        items = _apply_model_filter(items, cfg)
         models_cache["items"] = items
         models_cache["at"] = now
         return list(items)
