@@ -1,6 +1,6 @@
 [project]
 name = "freehand-acp-bridge"
-version = "7.2.0"
+version = "7.2.1"
 description = "ACP stdio bridge that lets DS Bot (and other ACP clients) drive the native Windows FreeHand CLI"
 readme = "README.md"
 license = { text = "MIT" }

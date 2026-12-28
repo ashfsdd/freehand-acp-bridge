@@ -1,5 +1,19 @@
 # Changelog
 
+## 7.2.1 — 2026-12-29
+
+### Fixed
+
+- Permission modes now use the ACP mode ids DS Bot maps its presets to: `read-only`, `accept-edits`
+  (workspace write) and `bypass` (full access). Previously the bridge advertised `workspace-write` /
+  `danger-full-access`, which DS Bot did not recognise, so its "workspace write" choice was never
+  sent and FreeHand stayed in read-only mode.
+- Image viewing now works in read-only mode too: the read-only reminder and attachment note state
+  that editing this session's own `transcript.json` to view an attached image is allowed (it is how
+  FreeHand's system prompt views local images); previously the read-only instruction made the model
+  refuse that step and report that it could not see the image.
+- 10 bridge tests: added a test for the DS Bot permission-mode ids.
+
 ## 7.2.0 — 2026-12-29
 
 ### Added

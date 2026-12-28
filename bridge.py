@@ -44,7 +44,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = "7.2.0"
+__version__ = "7.2.1"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 USER_HOME = os.path.expanduser("~")
 SYSTEM_FREEHAND_HOME = os.environ.get("FREEHAND_HOME") or ""
@@ -113,11 +113,25 @@ MODEL_RE = re.compile(r"^(?!-)[A-Za-z0-9@][A-Za-z0-9._:/@+\-]{0,199}$")
 SID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 FH_SESSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 MODE_VALUES = {"read-only", "workspace-write", "danger-full-access"}
-READONLY_MODES = {"read-only", "readonly", "plan", "ask"}
+# DS Bot maps its permission presets to these ACP mode ids (see ds-bot local-agents engines.js):
+#   read-only -> read-only; workspace-write -> accept-edits; danger-full-access -> bypass.
+# The bridge keeps canonical names in state and shows the ACP-compatible ids to clients.
+MODE_ALIASES = {
+    "read-only": "read-only", "readonly": "read-only", "plan": "read-only", "ask": "read-only",
+    "workspace-write": "workspace-write", "accept-edits": "workspace-write",
+    "accept_edits": "workspace-write", "acceptEdits": "workspace-write",
+    "danger-full-access": "danger-full-access", "bypass": "danger-full-access",
+    "bypassPermissions": "danger-full-access", "bypass-permissions": "danger-full-access",
+    "yolo": "danger-full-access", "full-access": "danger-full-access",
+    "auto-approve": "danger-full-access", "full_access": "danger-full-access",
+}
+MODE_ADVERTISED = {"read-only": "read-only", "workspace-write": "accept-edits",
+                   "danger-full-access": "bypass"}
+READONLY_MODES = {"read-only"}
 MODE_OPTIONS = [
     {"value": "read-only", "name": "只读"},
-    {"value": "workspace-write", "name": "工作区写入"},
-    {"value": "danger-full-access", "name": "完全访问"},
+    {"value": "accept-edits", "name": "工作区内修改"},
+    {"value": "bypass", "name": "完全访问"},
 ]
 ERROR_HINTS = ("error", "failed", "http 4", "http 5", "quota", "retry", "retrying",
                "limit", "refused", "timeout", "exception", "traceback")
@@ -554,8 +568,13 @@ def valid_model_value(value):
     return isinstance(value, str) and bool(MODEL_RE.match(value))
 
 
+def canon_mode(value):
+    """Canonical mode name for a bridge or DS Bot / ACP mode id; None when unknown."""
+    return MODE_ALIASES.get(value) if isinstance(value, str) else None
+
+
 def valid_mode_value(value):
-    return value in MODE_VALUES
+    return canon_mode(value) is not None
 
 
 def valid_sid(value):
@@ -642,7 +661,9 @@ def model_option(current):
 
 
 def mode_option(value):
-    return {"id": "mode", "name": "权限模式", "type": "select", "currentValue": value, "options": MODE_OPTIONS}
+    canonical = canon_mode(value) or "read-only"
+    return {"id": "mode", "name": "权限模式", "type": "select",
+            "currentValue": MODE_ADVERTISED[canonical], "options": MODE_OPTIONS}
 
 
 def config_options(mode, model):
@@ -669,9 +690,7 @@ def _load_state():
         cwd = value.get("cwd")
         if not isinstance(cwd, str) or not cwd:
             cwd = os.getcwd()
-        mode = value.get("mode")
-        if mode not in MODE_VALUES:
-            mode = "read-only"
+        mode = canon_mode(value.get("mode")) or "read-only"
         model = value.get("model")
         if not valid_model_value(model):
             model = read_current_model()
@@ -802,7 +821,8 @@ def _image_prompt_note(paths):
     Kept on one line so Windows .cmd shims and other argv carriers keep the whole note intact."""
     return (f"[用户在本条消息里附带了 {len(paths)} 张图片，已保存在本机："
             + "；".join(paths)
-            + "。请先按你系统提示里的方法把这些图片加入你的上下文并查看，再回答下面的用户消息。]")
+            + "。请先按你系统提示里的方法把这些图片加入你的上下文并查看（编辑本次会话的 "
+              "transcript.json 属于查看附图的必要步骤，不算修改用户文件），再回答下面的用户消息。]")
 
 
 def _configured_key_envs(cfg):
@@ -1087,8 +1107,7 @@ def handle(msg, token=None):
             else:
                 dbg(f"SET_MODEL_INVALID sid={sid}")
         elif config_id in ("mode", None):
-            new_mode = str(value or "")
-            sess["mode"] = new_mode if valid_mode_value(new_mode) else "read-only"
+            sess["mode"] = canon_mode(str(value or "")) or "read-only"
             _save_state()
         _touch(sid)
         return {"configOptions": config_options(sess["mode"], sess["model"])}
@@ -1129,8 +1148,9 @@ def handle(msg, token=None):
             return {"stopReason": "end_turn"}
         if sess.get("mode", "").lower() in READONLY_MODES:
             prompt = (
-                "[权限模式：只读。FreeHand 无沙箱，请勿写入、修改、删除文件或运行有副作用的命令；"
-                "只做阅读、分析和回答。]\n" + prompt
+                "[权限模式：只读。FreeHand 无沙箱，请勿写入、修改、删除用户文件或运行有副作用的命令；"
+                "只做阅读、分析和回答。唯一例外：为了查看用户附图，允许按系统提示把图片加入本次会话自己的 "
+                "transcript.json（只许改这一个内部文件，用完即止）。]\n" + prompt
             )
         if images:
             try:
@@ -1185,7 +1205,7 @@ def handle(msg, token=None):
         if valid_sid(sid):
             sess = sessions.setdefault(sid, {"cwd": os.getcwd(), "mode": "read-only",
                                              "model": read_current_model()})
-            sess["mode"] = value if valid_mode_value(value) else "read-only"
+            sess["mode"] = canon_mode(value) or "read-only"
             _touch(sid)
             _save_state()
         return {}

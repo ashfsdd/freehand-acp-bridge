@@ -29,8 +29,17 @@ class HelperTests(unittest.TestCase):
     def test_valid_mode(self):
         self.assertTrue(bridge.valid_mode_value("read-only"))
         self.assertTrue(bridge.valid_mode_value("workspace-write"))
+        self.assertTrue(bridge.valid_mode_value("accept-edits"))
+        self.assertTrue(bridge.valid_mode_value("bypass"))
         self.assertFalse(bridge.valid_mode_value("readonly "))
         self.assertFalse(bridge.valid_mode_value("hacker"))
+        # DS Bot maps its permission presets to these ACP mode ids; the picker must advertise them.
+        self.assertEqual(bridge.canon_mode("accept-edits"), "workspace-write")
+        self.assertEqual(bridge.canon_mode("bypass"), "danger-full-access")
+        advertised = [o["value"] for o in bridge.MODE_OPTIONS]
+        self.assertEqual(advertised, ["read-only", "accept-edits", "bypass"])
+        self.assertEqual(bridge.mode_option("workspace-write")["currentValue"], "accept-edits")
+        self.assertEqual(bridge.mode_option("read-only")["currentValue"], "read-only")
 
     def test_free_by_pricing(self):
         self.assertTrue(bridge._free_by_pricing({"pricing": {"prompt": "0", "completion": "0.00"}}))

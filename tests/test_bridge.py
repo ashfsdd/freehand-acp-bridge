@@ -352,6 +352,24 @@ class BridgeTests(unittest.TestCase):
         msgs = "".join(t for k, t in c.chunks if k == "agent_message_chunk")
         self.assertEqual(msgs.strip(), "IMAGE_OK:1")
 
+    def test_dsbot_permission_mode_ids(self):
+        c = self.start()
+        reply, _ = c.new_session()
+        sid = reply["result"]["sessionId"]
+        c.request({"jsonrpc": "2.0", "id": 14, "method": "session/set_config_option",
+                   "params": {"sessionId": sid, "configId": "mode", "value": "accept-edits"}})
+        r = c.read_reply(14, 15)
+        mode = next(o for o in r["result"]["configOptions"] if o["id"] == "mode")
+        self.assertEqual(mode["currentValue"], "accept-edits")
+        self.assertEqual([o["value"] for o in mode["options"]], ["read-only", "accept-edits", "bypass"])
+        state = json.loads((c.home / "bridge-sessions.json").read_text(encoding="utf-8"))
+        self.assertEqual(state[sid]["mode"], "workspace-write")
+        c.request({"jsonrpc": "2.0", "id": 15, "method": "session/set_mode",
+                   "params": {"sessionId": sid, "modeId": "bypass"}})
+        self.assertEqual(c.read_reply(15, 15)["result"], {})
+        state = json.loads((c.home / "bridge-sessions.json").read_text(encoding="utf-8"))
+        self.assertEqual(state[sid]["mode"], "danger-full-access")
+
     def test_switch_model_and_channels(self):
         c = self.start()
         reply, _ = c.new_session()
