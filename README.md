@@ -138,7 +138,7 @@ Minimal `config.json` example: [`examples/config.example.json`](examples/config.
 | `session/close` | Cancels any in-flight prompt and removes the session mapping |
 | `session/set_model` / `session/set_mode` | Legacy client compatibility |
 
-`session/prompt` accepts a string or an ACP content-block array; one message is limited to 16000 characters (Windows command-line limit).
+`session/prompt` accepts a string or an ACP content-block array; one message is limited to 200000 characters. Prompts over 12000 characters are written to a temp file and handed to `freehand -p -` on stdin, so they are not bound by the Windows 32767-character command-line limit (temp file removed after the turn).
 
 ## Permissions and security
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 7.2.2 — 2026-12-30
+
+### Fixed
+
+- Long messages no longer bounce with `消息太长（超过 16000 字符）`. The per-message limit is raised to
+  200000 characters; prompts over 12000 characters are written to a temp UTF-8 file and read by
+  `freehand -p -` from stdin, avoiding the Windows 32767-character command-line limit. The temp file is
+  removed after the turn.
+- 11 bridge tests (new `test_long_prompt_via_stdin`, skipped against a real FreeHand like the image test).
+
 ## 7.2.1 — 2026-12-29
 
 ### Fixed

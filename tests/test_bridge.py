@@ -370,6 +370,29 @@ class BridgeTests(unittest.TestCase):
         state = json.loads((c.home / "bridge-sessions.json").read_text(encoding="utf-8"))
         self.assertEqual(state[sid]["mode"], "danger-full-access")
 
+    def test_long_prompt_via_stdin(self):
+        # Prompts over the old 16000-char limit must reach FreeHand; >STDIN_PROMPT_OVER goes via stdin.
+        if "fhab-fake" not in str(self.freehand):
+            self.skipTest("long-prompt stdin path is asserted with the bundled fake CLI; real FreeHand is verified separately")
+        c = self.start()
+        init = c.initialize()
+        self.assertIs(init["result"]["agentCapabilities"]["promptCapabilities"]["image"], True)
+        reply, _ = c.new_session()
+        sid = reply["result"]["sessionId"]
+        text = "LONG_PROMPT_PROBE " + ("长" * 20000) + " TAIL9Z"
+        c.chunks.clear()
+        c.request({"jsonrpc": "2.0", "id": 16, "method": "session/prompt",
+                   "params": {"sessionId": sid, "prompt": [{"type": "text", "text": text}]}})
+        r = c.read_reply(16, 60)
+        self.assertEqual(r["result"]["stopReason"], "end_turn")
+        msgs = "".join(t for k, t in c.chunks if k == "agent_message_chunk").strip()
+        self.assertTrue(msgs.startswith("LONG_OK:"), msgs[:80])
+        self.assertTrue(msgs.endswith(":TAIL9Z"), msgs[-40:])
+        shown = int(msgs.split(":")[1])
+        self.assertGreater(shown, 20000)
+        notes = "".join(t for k, t in c.chunks if k == "agent_thought_chunk")
+        self.assertNotIn("消息太长", notes)
+
     def test_switch_model_and_channels(self):
         c = self.start()
         reply, _ = c.new_session()

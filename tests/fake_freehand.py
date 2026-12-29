@@ -126,14 +126,22 @@ def attached_images(prompt):
 def main():
     try:
         sys.stdout.reconfigure(encoding="utf-8")
+        sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace")
     except Exception:
         pass
     prompt, model, resume = parse_args(sys.argv[1:])
+    if prompt == "-":
+        prompt = sys.stdin.read()  # freehand -p - : the task arrives on stdin (long prompts)
     cfg = read_config()
     call_mock_gateway(cfg, model, prompt)
     session_id = resume or ("fh-" + uuid.uuid4().hex[:12])
     images = attached_images(prompt)
-    reply = "IMAGE_OK:%d" % images if images is not None else "BRIDGE_OK"
+    if images is not None:
+        reply = "IMAGE_OK:%d" % images
+    elif "LONG_PROMPT_PROBE" in prompt:
+        reply = "LONG_OK:%d:%s" % (len(prompt), prompt.rstrip()[-6:])
+    else:
+        reply = "BRIDGE_OK"
     emit({"type": "session", "id": session_id})
     emit({"type": "model_call", "model": model or cfg.get("model") or ""})
     emit({"type": "text", "delta": reply})

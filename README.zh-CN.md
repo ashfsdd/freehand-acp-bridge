@@ -138,7 +138,7 @@ FreeHand 配置（bridge-home/config.json）            可选 GET <api_base>/mo
 | `session/close` | 取消在途请求并删除会话映射 |
 | `session/set_model` / `session/set_mode` | 兼容旧客户端 |
 
-`session/prompt` 的 `prompt` 接受字符串或 ACP 内容块数组；单条消息最多 16000 字符（Windows 命令行长度限制）。
+`session/prompt` 的 `prompt` 接受字符串或 ACP 内容块数组；单条消息最多 200000 字符。超过 12000 字符的消息会先写入临时文件，再经 stdin 交给 `freehand -p -`，因此不受 Windows 32767 字符命令行长度限制（该临时文件在一轮结束后删除）。
 
 ## 权限与安全
 

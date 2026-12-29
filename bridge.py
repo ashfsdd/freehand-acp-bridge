@@ -44,7 +44,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = "7.2.1"
+__version__ = "7.2.2"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 USER_HOME = os.path.expanduser("~")
 SYSTEM_FREEHAND_HOME = os.environ.get("FREEHAND_HOME") or ""
@@ -106,7 +106,10 @@ STATE_FILE = os.path.join(FREEHAND_HOME, "bridge-sessions.json")
 DEFAULT_MODEL = os.environ.get("FREEHAND_BRIDGE_DEFAULT_MODEL") or ""
 MODELS_CACHE_TTL = 60
 GATEWAY_TIMEOUT = 3
-MAX_PROMPT_CHARS = 16000
+MAX_PROMPT_CHARS = 200000
+# Windows caps a whole process command line at 32767 characters, so prompts longer than this
+# travel to FreeHand through a temp file on stdin (freehand -p -) instead of argv.
+STDIN_PROMPT_OVER = 12000
 IMAGE_MAX_COUNT = 8
 IMAGE_MAX_BYTES = 16 * 1024 * 1024
 MODEL_RE = re.compile(r"^(?!-)[A-Za-z0-9@][A-Za-z0-9._:/@+\-]{0,199}$")
@@ -815,6 +818,26 @@ def _save_prompt_images(images):
     return paths
 
 
+def _save_prompt_text(prompt):
+    """Write a long prompt to a temp UTF-8 file so FreeHand can read it from stdin (-p -)."""
+    folder = os.path.join(tempfile.gettempdir(), "freehand-acp-bridge", "prompts")
+    os.makedirs(folder, exist_ok=True)
+    digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:24]
+    path = os.path.join(folder, f"{digest}-{os.getpid()}.txt")
+    with open(path, "w", encoding="utf-8", newline="\n") as fp:
+        fp.write(prompt)
+    return path
+
+
+def _drop_prompt_text(path):
+    if not path:
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def _image_prompt_note(paths):
     """Headless FreeHand has no image flag; its system prompt already teaches the model to view an image by
     adding it to transcript.json. Tell the model where the attached files are so it can do that first.
@@ -898,7 +921,18 @@ def _run_freehand_turn(sid, sess, token, prompt, model):
     cwd = sess.get("cwd") if isinstance(sess.get("cwd"), str) else os.getcwd()
     if not os.path.isdir(cwd):
         cwd = os.path.expanduser("~")
-    if prompt.startswith("-"):
+    prompt_path = None
+    stdin_fh = None
+    if len(prompt) > STDIN_PROMPT_OVER:
+        try:
+            prompt_path = _save_prompt_text(prompt)
+            stdin_fh = open(prompt_path, "rb")
+            cmd = [FREEHAND, "--json", "-p", "-"]
+        except OSError as exc:
+            dbg(f"PROMPT_FILE_FAIL {type(exc).__name__}: {exc}")
+            notify(sid, "[消息较长且临时文件写入失败，未发送；请稍后再试或拆分消息]\n")
+            return "end_turn"
+    elif prompt.startswith("-"):
         cmd = [FREEHAND, "--json", f"--print={prompt}"]
     else:
         cmd = [FREEHAND, "--json", "-p", prompt]
@@ -913,17 +947,26 @@ def _run_freehand_turn(sid, sess, token, prompt, model):
     try:
         proc = subprocess.Popen(
             cmd, cwd=cwd,
-            stdin=subprocess.DEVNULL,  # 不能继承 ACP 的 stdin 管道，否则 FreeHand 会等待输入直到超时
+            # 不能继承 ACP 的 stdin 管道，否则 FreeHand 会等待输入直到超时；长提示词走临时文件 stdin
+            stdin=stdin_fh if stdin_fh is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
             env=clean_env(), **popen_kwargs,
         )
     except Exception as exc:
+        _drop_prompt_text(prompt_path)
         notify(sid, f"[FreeHand 启动失败] {type(exc).__name__}: {str(exc)[:200]}\n")
         return "end_turn"
+    finally:
+        if stdin_fh is not None:
+            try:
+                stdin_fh.close()
+            except OSError:
+                pass
     with runtime_lock:
         if _is_cancelled(sid, token):
             kill_tree(proc)
+            _drop_prompt_text(prompt_path)
             return "cancelled"
         active[sid] = proc
     dbg(f"START pid={proc.pid} home={FREEHAND_HOME} model={model or '-'} cwd={cwd} "
@@ -1022,6 +1065,7 @@ def _run_freehand_turn(sid, sess, token, prompt, model):
         with runtime_lock:
             if active.get(sid) is proc:
                 active.pop(sid, None)
+        _drop_prompt_text(prompt_path)
     if proc.returncode not in (0, None) and not got_text[0] and not timed_out[0] and not _is_cancelled(sid, token):
         notify(sid, f"[FreeHand 退出码 {proc.returncode}，未生成回复；请检查模型额度或网关状态]\n")
     return "end_turn"
