@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "freehand": {
+      "command": "python",
+      "args": [
+        "C:\\Tools\\freehand-acp-bridge\\bridge.py",
+        "mcp"
+      ],
+      "env": {
+        "FREEHAND_BIN": "C:\\Path\\To\\freehand.exe",
+        "FREEHAND_BRIDGE_HOME": "C:\\Users\\You\\.freehand-acp-bridge"
+      }
+    }
+  }
+}

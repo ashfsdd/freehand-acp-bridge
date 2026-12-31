@@ -23,8 +23,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Syntax check
-        run: python -m py_compile bridge.py tests/test_bridge.py tests/test_helpers.py tests/fake_freehand.py
+        run: python -m py_compile bridge.py tests/test_bridge.py tests/test_helpers.py tests/test_generic.py tests/fake_freehand.py
       - name: Helper tests
         run: python tests/test_helpers.py -v
       - name: Bridge tests (real FreeHand if installed, otherwise the bundled fake CLI)
         run: python tests/test_bridge.py -v
+      - name: Generic entrypoint tests (ask CLI + MCP server)
+        run: python tests/test_generic.py -v

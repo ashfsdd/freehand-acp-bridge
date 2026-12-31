@@ -158,6 +158,30 @@ class HelperTests(unittest.TestCase):
                 os.environ["FREEHAND_BRIDGE_HOME"] = old_bh
             shutil.rmtree(root, ignore_errors=True)
 
+    def test_stale_freehand_bash_is_replaced(self):
+        # A FREEHAND_BASH pointing at a missing WorkBuddy version must not survive into FreeHand's env.
+        root = tempfile.mkdtemp(prefix="fhab-bash-")
+        fake_bash = os.path.join(root, "bash.exe")
+        with open(fake_bash, "wb") as fp:
+            fp.write(b"MZ")
+        old_env = os.environ.get("FREEHAND_BASH")
+        old_which = bridge.shutil.which
+        try:
+            os.environ["FREEHAND_BASH"] = os.path.join(root, "gone", "bash.exe")
+            bridge.shutil.which = lambda name: fake_bash if name in ("bash.exe", "bash") else old_which(name)
+            env = bridge.clean_env()
+            self.assertEqual(env.get("FREEHAND_BASH"), fake_bash)
+            # A valid FREEHAND_BASH is kept as-is.
+            os.environ["FREEHAND_BASH"] = fake_bash
+            self.assertEqual(bridge.clean_env().get("FREEHAND_BASH"), fake_bash)
+        finally:
+            bridge.shutil.which = old_which
+            if old_env is None:
+                os.environ.pop("FREEHAND_BASH", None)
+            else:
+                os.environ["FREEHAND_BASH"] = old_env
+            shutil.rmtree(root, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

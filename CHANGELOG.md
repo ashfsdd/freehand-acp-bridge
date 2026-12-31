@@ -1,5 +1,32 @@
 # Changelog
 
+## 7.3.0 — 2026-12-31
+
+### Added
+
+- The bridge is now reusable from agents beyond DS Bot / DSH through two extra entrypoints that
+  share the same FreeHand plumbing, model resolution, data directory and timeouts:
+  - `bridge.py mcp` — an MCP server over stdio with tools `freehand_run` (task, optional cwd,
+    model, session_id) and `freehand_list_models`. Replies include `structuredContent.session_id`
+    so the next call can continue the same FreeHand conversation.
+  - `bridge.py ask "<task>"` — a one-shot CLI for any agent that can run shell commands
+    (`--cwd`, `--model`, `--session`, `--timeout`, `--json`, `--list-models`; `ask -` reads the
+    task from stdin).
+- `examples/mcp-server.json` sample MCP client config.
+- `tests/test_generic.py`: offline tests for the `ask` CLI and the `mcp` server (3 tests); CI runs them.
+
+### Fixed
+
+- A stale `FREEHAND_BASH` (for example after a WorkBuddy or Git upgrade moved `bash.exe`) no longer
+  makes FreeHand exit with "no bash was found": the bridge now verifies that path and falls back to
+  a real `bash.exe` on the machine (PATH, Git for Windows, WorkBuddy's bundled PortableGit) before
+  starting FreeHand. Helper tests: 12.
+
+### Changed
+
+- README (both languages) documents the three entrypoints and no longer frames the bridge as DS Bot-only.
+- Default mode is unchanged: running `python bridge.py` with no arguments still speaks ACP over stdio.
+
 ## 7.2.2 — 2026-12-30
 
 ### Fixed

@@ -1,4 +1,9 @@
-"""ACP v1 bridge: DS Bot (stdio JSON-RPC) -> native Windows FreeHand headless CLI.
+"""ACP v1 bridge: any ACP client (DS Bot, DSH, Zed, ...) -> native Windows FreeHand headless CLI.
+
+The default entrypoint is an ACP agent over stdio. Two extra entrypoints let agents that do not
+speak ACP reuse the same FreeHand plumbing: `bridge.py ask "<task>"` (one-shot CLI for anything
+that can run shell commands) and `bridge.py mcp` (an MCP stdio server exposing freehand_run /
+freehand_list_models). Nothing here depends on DS Bot.
 
 No WSL/Linux required, no FreeHand desktop app required. Uses `freehand -p --json`
 for streaming JSON events so DS Bot sees continuous activity and never hits its
@@ -44,7 +49,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-__version__ = "7.2.2"
+__version__ = "7.3.0"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 USER_HOME = os.path.expanduser("~")
 SYSTEM_FREEHAND_HOME = os.environ.get("FREEHAND_HOME") or ""
@@ -890,8 +895,48 @@ def _read_env_file(path):
     return values
 
 
+def _bash_candidates():
+    cands = []
+    if os.environ.get("FREEHAND_BASH"):
+        cands.append(os.environ["FREEHAND_BASH"])
+    for name in ("bash.exe", "bash"):
+        found = shutil.which(name)
+        if found:
+            cands.append(found)
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        cands.append(os.path.join(local, "Programs", "Git", "bin", "bash.exe"))
+        wb = os.path.join(local, "Programs", "WorkBuddy", "versions")
+        if os.path.isdir(wb):
+            for v in sorted(os.listdir(wb), reverse=True)[:3]:
+                cands.append(os.path.join(wb, v, "resources", "vendor", "PortableGit", "bin", "bash.exe"))
+    for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+        if base:
+            cands.append(os.path.join(base, "Git", "bin", "bash.exe"))
+    wbb = os.path.join(USER_HOME, ".workbuddy", "binaries", "PortableGit", "versions")
+    if os.path.isdir(wbb):
+        for v in sorted(os.listdir(wbb), reverse=True)[:3]:
+            cands.append(os.path.join(wbb, v, "bin", "bash.exe"))
+            cands.append(os.path.join(wbb, v, "usr", "bin", "bash.exe"))
+    return cands
+
+
+def _resolve_bash():
+    """A bash.exe that actually exists. FREEHAND_BASH may be stale after a WorkBuddy / Git upgrade;
+    FreeHand refuses to start when FREEHAND_BASH points at a missing file."""
+    for path in _bash_candidates():
+        if path and os.path.isfile(path):
+            return path
+    return ""
+
+
 def clean_env():
     env = {k: os.environ[k] for k in ENV_ALLOW if k in os.environ}
+    bash = _resolve_bash()
+    if bash:
+        env["FREEHAND_BASH"] = bash
+    else:
+        env.pop("FREEHAND_BASH", None)
     env["FREEHAND_HOME"] = FREEHAND_HOME
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"
@@ -921,26 +966,12 @@ def _run_freehand_turn(sid, sess, token, prompt, model):
     cwd = sess.get("cwd") if isinstance(sess.get("cwd"), str) else os.getcwd()
     if not os.path.isdir(cwd):
         cwd = os.path.expanduser("~")
-    prompt_path = None
-    stdin_fh = None
-    if len(prompt) > STDIN_PROMPT_OVER:
-        try:
-            prompt_path = _save_prompt_text(prompt)
-            stdin_fh = open(prompt_path, "rb")
-            cmd = [FREEHAND, "--json", "-p", "-"]
-        except OSError as exc:
-            dbg(f"PROMPT_FILE_FAIL {type(exc).__name__}: {exc}")
-            notify(sid, "[消息较长且临时文件写入失败，未发送；请稍后再试或拆分消息]\n")
-            return "end_turn"
-    elif prompt.startswith("-"):
-        cmd = [FREEHAND, "--json", f"--print={prompt}"]
-    else:
-        cmd = [FREEHAND, "--json", "-p", prompt]
-    if valid_model_value(model):
-        cmd += ["--model", model]
-    fh_session = sess.get("fh_session")
-    if valid_fh_session(fh_session):
-        cmd += ["--resume", fh_session]
+    try:
+        cmd, stdin_fh, prompt_path = _freehand_argv(prompt, model, sess.get("fh_session"))
+    except OSError as exc:
+        dbg(f"PROMPT_FILE_FAIL {type(exc).__name__}: {exc}")
+        notify(sid, "[消息较长且临时文件写入失败，未发送；请稍后再试或拆分消息]\n")
+        return "end_turn"
     popen_kwargs = {}
     if os.name != "nt":
         popen_kwargs["start_new_session"] = True  # 让 killpg 只杀 FreeHand 进程组，不误伤桥接自己
@@ -970,7 +1001,7 @@ def _run_freehand_turn(sid, sess, token, prompt, model):
             return "cancelled"
         active[sid] = proc
     dbg(f"START pid={proc.pid} home={FREEHAND_HOME} model={model or '-'} cwd={cwd} "
-        f"resume={fh_session or '-'} prompt_len={len(prompt)}")
+        f"resume={sess.get('fh_session') or '-'} prompt_len={len(prompt)}")
     timed_out = [False]
     got_text = [False]
     last_activity = [time.time()]
@@ -1309,6 +1340,316 @@ def dispatch(msg, token=None):
             pass
 
 
+def _freehand_argv(prompt, model=None, fh_session=None):
+    """Command for one headless FreeHand turn. Returns (argv, stdin_file, prompt_path).
+
+    The caller closes stdin_file and removes prompt_path after the turn."""
+    prompt_path = None
+    stdin_fh = None
+    if len(prompt) > STDIN_PROMPT_OVER:
+        prompt_path = _save_prompt_text(prompt)
+        try:
+            stdin_fh = open(prompt_path, "rb")
+        except OSError:
+            _drop_prompt_text(prompt_path)
+            raise
+        cmd = [FREEHAND, "--json", "-p", "-"]
+    elif prompt.startswith("-"):
+        cmd = [FREEHAND, "--json", f"--print={prompt}"]
+    else:
+        cmd = [FREEHAND, "--json", "-p", prompt]
+    if valid_model_value(model):
+        cmd += ["--model", model]
+    if valid_fh_session(fh_session):
+        cmd += ["--resume", fh_session]
+    return cmd, stdin_fh, prompt_path
+
+
+def run_freehand_task(task, cwd=None, model=None, session_id=None, timeout=None, progress=None):
+    """Run one FreeHand task headlessly without ACP (used by `ask` and the MCP server).
+
+    Returns {"ok", "text", "session", "model", "status", "error", "elapsed"}."""
+    started = time.time()
+
+    def _result(ok=False, text="", session=None, chosen="", status="error", error=""):
+        return {"ok": ok, "text": text, "session": session, "model": chosen, "status": status,
+                "error": error, "elapsed": round(time.time() - started, 2)}
+
+    if not isinstance(task, str) or not task.strip():
+        return _result(error="empty task")
+    work = os.path.abspath(os.path.expanduser(cwd)) if isinstance(cwd, str) and cwd.strip() else os.getcwd()
+    if not os.path.isdir(work):
+        return _result(error=f"working directory not found: {work}")
+    chosen = model if valid_model_value(model) else read_current_model()
+    try:
+        cmd, stdin_fh, prompt_path = _freehand_argv(task, chosen, session_id)
+    except OSError as exc:
+        return _result(chosen=chosen, error=f"cannot prepare prompt: {exc}")
+
+    limit = timeout if isinstance(timeout, (int, float)) and timeout > 0 else TIMEOUT
+    text_parts, stderr_tail = [], []
+    session_out = session_id if valid_fh_session(session_id) else None
+    status, summary, timed_out = "", "", [False]
+    proc = None
+    try:
+        popen_kwargs = {"start_new_session": True} if os.name != "nt" else {}
+        proc = subprocess.Popen(
+            cmd, cwd=work,
+            stdin=stdin_fh if stdin_fh is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
+            env=clean_env(), **popen_kwargs)
+        if stdin_fh is not None:
+            try:
+                stdin_fh.close()
+            except OSError:
+                pass
+            stdin_fh = None
+
+        def drain():
+            try:
+                for line in proc.stderr:
+                    stderr_tail.append(line.rstrip())
+                    if len(stderr_tail) > 20:
+                        stderr_tail.pop(0)
+            except Exception:
+                pass
+
+        def watchdog():
+            deadline = time.time() + limit
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    return
+                time.sleep(0.5)
+            if proc.poll() is None:
+                timed_out[0] = True
+                kill_tree(proc)
+
+        threading.Thread(target=drain, daemon=True).start()
+        threading.Thread(target=watchdog, daemon=True).start()
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            kind = ev.get("type")
+            if kind == "session" and valid_fh_session(ev.get("id")):
+                session_out = ev["id"]
+            elif kind == "text":
+                delta = ev.get("delta")
+                if isinstance(delta, str) and delta:
+                    text_parts.append(delta)
+                    if callable(progress):
+                        try:
+                            progress(delta)
+                        except Exception:
+                            pass
+            elif kind == "result":
+                status = str(ev.get("status") or "")
+                if isinstance(ev.get("summary"), str):
+                    summary = ev["summary"]
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            kill_tree(proc)
+    except OSError as exc:
+        if stdin_fh is not None:
+            try:
+                stdin_fh.close()
+            except OSError:
+                pass
+        _drop_prompt_text(prompt_path)
+        return _result(chosen=chosen, error=f"cannot start FreeHand: {exc}")
+    finally:
+        if stdin_fh is not None:
+            try:
+                stdin_fh.close()
+            except OSError:
+                pass
+        _drop_prompt_text(prompt_path)
+
+    reply = "".join(text_parts).strip()
+    if timed_out[0]:
+        return _result(chosen=chosen, status=status or "timeout", session=session_out,
+                       error=f"FreeHand timed out after {int(limit)}s")
+    if not reply and summary:
+        if status and status not in ("done", "replied", "success", "ok"):
+            return _result(chosen=chosen, status=status, session=session_out,
+                           error=f"FreeHand status {status}: {summary[:300]}")
+        reply = summary[:4000]
+    if not reply:
+        code = proc.returncode if proc is not None else None
+        tail = stderr_tail[-1][:300] if stderr_tail else ""
+        return _result(chosen=chosen, status=status or "error", session=session_out,
+                       error=f"FreeHand returned no reply (exit {code}) {tail}".strip())
+    return _result(ok=True, text=reply, session=session_out, chosen=chosen, status=status or "done")
+
+
+MCP_PROTOCOL_FALLBACK = "2024-11-05"
+
+
+def _mcp_tools():
+    return [
+        {
+            "name": "freehand_run",
+            "description": "Run a task with the locally installed FreeHand CLI (headless) and return its reply. "
+                           "Pass the returned session_id back as session_id to continue the same conversation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string", "description": "The task or message for FreeHand."},
+                    "cwd": {"type": "string", "description": "Working directory (absolute path). Defaults to the server's current directory."},
+                    "model": {"type": "string", "description": "FreeHand model id; defaults to the bridge's saved model."},
+                    "session_id": {"type": "string", "description": "Session id from an earlier freehand_run result, to continue that conversation."},
+                },
+                "required": ["task"],
+            },
+        },
+        {
+            "name": "freehand_list_models",
+            "description": "List the model ids FreeHand can use right now (the same list as the bridge's model picker).",
+            "inputSchema": {"type": "object", "properties": {}},
+        },
+    ]
+
+
+def mcp_main():
+    """MCP server over stdio (newline-delimited JSON-RPC): freehand_run + freehand_list_models."""
+    def write(obj):
+        sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+    def reply(rid, result):
+        write({"jsonrpc": "2.0", "id": rid, "result": result})
+
+    def error(rid, code, message):
+        write({"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}})
+
+    try:
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except Exception:
+            error(None, -32700, "parse error")
+            continue
+        if not isinstance(msg, dict):
+            error(None, -32600, "invalid request")
+            continue
+        if "id" not in msg:
+            continue  # notifications such as notifications/initialized need no reply
+        rid = msg.get("id")
+        method = msg.get("method")
+        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+        if method == "initialize":
+            reply(rid, {
+                "protocolVersion": params.get("protocolVersion") or MCP_PROTOCOL_FALLBACK,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "freehand-acp-bridge", "version": __version__},
+            })
+        elif method == "ping":
+            reply(rid, {})
+        elif method == "tools/list":
+            reply(rid, {"tools": _mcp_tools()})
+        elif method == "tools/call":
+            name = params.get("name")
+            args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            if name == "freehand_run":
+                res = run_freehand_task(args.get("task", ""), cwd=args.get("cwd"), model=args.get("model"),
+                                        session_id=args.get("session_id"))
+                reply(rid, {
+                    "content": [{"type": "text", "text": res["text"] if res["ok"] else ("FreeHand error: " + res["error"])}],
+                    "isError": not res["ok"],
+                    "structuredContent": {"ok": res["ok"], "session_id": res["session"], "model": res["model"],
+                                          "status": res["status"], "elapsed": res["elapsed"]},
+                })
+            elif name == "freehand_list_models":
+                try:
+                    items = _all_model_items()
+                except Exception as exc:
+                    reply(rid, {"content": [{"type": "text", "text": f"error: {exc}"}], "isError": True})
+                else:
+                    if not items:
+                        cur = read_current_model()
+                        items = [{"value": cur, "name": cur}] if cur else []
+                    reply(rid, {"content": [{"type": "text", "text": "\n".join(f"{i['value']} - {i['name']}" for i in items)}],
+                                "isError": False})
+            else:
+                error(rid, -32602, f"unknown tool: {name}")
+        else:
+            error(rid, -32601, f"method not found: {method}")
+    return 0
+
+
+_USAGE = """freehand-acp-bridge - use the local FreeHand CLI from any agent
+
+Modes:
+  (no arguments)        ACP agent over stdio: point any ACP client at `python bridge.py`
+  mcp                   MCP server over stdio: tools `freehand_run` and `freehand_list_models`
+  ask "<task>"          one-shot CLI: prints FreeHand's reply
+                        options: --cwd DIR  --model M  --session ID  --timeout SEC  --json
+  ask --list-models     print the models FreeHand can use
+
+Environment: FREEHAND_BIN, FREEHAND_BRIDGE_HOME, FREEHAND_BRIDGE_MODELS, FREEHAND_BRIDGE_MODEL_FILTER, FREEHAND_BRIDGE_TIMEOUT
+"""
+
+
+def cli_ask(argv):
+    import argparse
+    parser = argparse.ArgumentParser(prog="bridge.py ask",
+                                     description="Run one FreeHand task headlessly and print the reply.")
+    parser.add_argument("task", nargs="?", help="task text, or - to read it from stdin")
+    parser.add_argument("--cwd", help="working directory (default: current directory)")
+    parser.add_argument("--model", help="FreeHand model id (default: bridge's saved model)")
+    parser.add_argument("--session", help="FreeHand session id from an earlier run, to continue it")
+    parser.add_argument("--timeout", type=float, help="seconds before the task is stopped (default: FREEHAND_BRIDGE_TIMEOUT or 900)")
+    parser.add_argument("--json", action="store_true", help="print the full JSON result")
+    parser.add_argument("--list-models", action="store_true", help="print available model ids and exit")
+    args = parser.parse_args(argv)
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    if args.list_models:
+        items = _all_model_items()
+        if not items:
+            cur = read_current_model()
+            items = [{"value": cur, "name": cur}] if cur else []
+        for item in items:
+            print(f"{item['value']} - {item['name']}")
+        return 0
+    task = args.task
+    if task == "-":
+        try:
+            sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace")
+        except Exception:
+            pass
+        task = sys.stdin.read()
+    if not task:
+        parser.print_usage(sys.stderr)
+        return 2
+    res = run_freehand_task(task, cwd=args.cwd, model=args.model, session_id=args.session, timeout=args.timeout)
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False))
+    elif res["ok"]:
+        print(res["text"])
+    else:
+        print("FreeHand error: " + res["error"], file=sys.stderr)
+    return 0 if res["ok"] else 1
+
+
 def main():
     try:
         sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace", newline="\n")
@@ -1371,4 +1712,14 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    _cli_args = sys.argv[1:]
+    if _cli_args[:1] == ["mcp"]:
+        sys.exit(mcp_main())
+    elif _cli_args[:1] == ["ask"]:
+        sys.exit(cli_ask(_cli_args[1:]))
+    elif _cli_args[:1] in (["-h"], ["--help"]):
+        print(_USAGE)
+    elif _cli_args[:1] == ["--version"]:
+        print("freehand-acp-bridge " + __version__)
+    else:
+        main()

@@ -6,7 +6,7 @@
 [![Latest release](https://img.shields.io/github/v/release/ashfsdd/freehand-acp-bridge?color=6f42c1)](https://github.com/ashfsdd/freehand-acp-bridge/releases)
 [![CI](https://github.com/ashfsdd/freehand-acp-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/ashfsdd/freehand-acp-bridge/actions/workflows/ci.yml)
 
-**一个 ACP（Agent Client Protocol，智能体客户端协议）stdio 桥接程序：让 DS Bot 和其它 ACP 客户端在原生 Windows 上直接使用 FreeHand CLI，不需要 WSL。**
+**一个可在 Windows 上给任何 Agent 复用的 FreeHand 适配器：支持 ACP stdio（DS Bot、DSH、Zed 等）、MCP 服务器和单次命令三种入口，驱动原生 Windows 上的 FreeHand CLI，不需要 WSL。**
 
 许可证：MIT · 平台：Windows · Python：3.10+ · 依赖：无（仅标准库）
 
@@ -25,6 +25,7 @@ FreeHand 自带 `freehand acp`，但它依赖 Unix socket，在原生 Windows �
 ## 特性
 
 - **ACP v1 over stdio**：`initialize`、`authenticate`、`session/new`、`session/load`、`session/set_config_option`、`session/prompt`、`session/cancel`、`session/close`，并兼容旧版 `session/set_model` / `session/set_mode`。
+- **三种入口，同一套 FreeHand 管道**：除默认的 ACP Agent 外，还可运行 `python bridge.py mcp` 作为 MCP stdio 服务器（工具 `freehand_run`、`freehand_list_models`），或 `python bridge.py ask "<任务>"` 做单次调用（支持 `--cwd`、`--model`、`--session`、`--json`、`--list-models`）。桥接不依赖 DS Bot。
 - **沿用你现有的 FreeHand 配置**：支持 FreeHand 账号登录、OpenAI / Anthropic 的 API Key，或任意 OpenAI 兼容端点（本地或远程）。安装脚本会把现有的 FreeHand 配置与凭据复制到桥接的独立数据目录，不需要另外注册账号或额外接入网关。
 - **模型下拉框不绑定服务商**：模型来源依次可以是 `FREEHAND_BRIDGE_MODELS` 显式列表、当前 FreeHand 连接保存的模型列表、可选的 OpenAI 风格 `GET <api_base>/models`、FreeHand 缓存的模型列表，以及配置里的当前模型。这些都不是必需的：没有任何列表时下拉框仍会显示当前模型；连当前模型也没有时，桥接不传 `--model`，交给 FreeHand 用自己的默认值。
 - **模型切换**：选中的模型保存到桥接的 `config.json`（顶层 `model` 以及当前连接的 `model`），并通过 `--model` 传给 FreeHand；新会话默认沿用。
@@ -39,7 +40,7 @@ FreeHand 自带 `freehand acp`，但它依赖 Unix socket，在原生 Windows �
 - Windows 10/11（在 Windows 11 上开发和测试；其它平台理论可跑但未测试）
 - Python 3.10+（用 3.12 测试）
 - 已安装 FreeHand CLI（`freehand.exe`），并且已经按你平时的方式配好模型接入：`freehand login`（ChatGPT 账号）、`freehand login openai` / `freehand login anthropic`、`freehand login --key-env NAME`，或在 FreeHand 里配置任意 OpenAI 兼容端点
-- 一个 ACP 客户端：DS Bot（DSH 桌面端的本地 Agent 能力）或任何支持 ACP over stdio 的客户端
+- 任意支持 ACP over stdio 的客户端（DSH 桌面端里的 DS Bot、DSH、Zed 等），或 MCP 客户端（`python bridge.py mcp`），或能运行命令行即可（`python bridge.py ask`）
 - 可选：如果你的端点是 OpenAI 兼容的并提供 `GET /v1/models`，桥接可以从中读取模型列表；没有它时，用 FreeHand 保存/缓存的列表或设置 `FREEHAND_BRIDGE_MODELS` 即可
 
 已验证环境：Windows 11 上的 FreeHand 0.1.6 和 0.2.0、DS Bot 0.4.15、Python 3.12。
@@ -70,6 +71,43 @@ FreeHand 自带 `freehand acp`，但它依赖 Unix socket，在原生 Windows �
    ```
 
 5. 在 DS Bot 里发起对话。模型下拉框使用你 FreeHand 配置里的模型；选一个（或保留默认）发消息即可。
+
+## 给其他 Agent 使用（ACP / MCP / CLI）
+
+桥接不依赖 DS Bot，按你的 Agent 选入口即可：
+
+| 你的 Agent | 接法 | 模式 |
+| --- | --- | --- |
+| 任意 ACP 客户端（DS Bot、DSH、Zed 等） | 运行 `python bridge.py`（默认，ACP over stdio） | ACP v1 |
+| 任意 MCP 客户端（Claude Code、Codex、Cursor 等） | 把 `python bridge.py mcp` 注册为 stdio MCP 服务器；工具：`freehand_run`、`freehand_list_models` | MCP stdio |
+| 能运行命令行即可 | `python bridge.py ask "<任务>" [--cwd DIR] [--model M] [--session ID] [--json]` | 单次 CLI |
+
+MCP 示例见 [`examples/mcp-server.json`](examples/mcp-server.json)：
+
+```json
+{
+  "mcpServers": {
+    "freehand": {
+      "command": "python",
+      "args": ["C:\\Tools\\freehand-acp-bridge\\bridge.py", "mcp"],
+      "env": {
+        "FREEHAND_BIN": "C:\\Path\\To\\freehand.exe",
+        "FREEHAND_BRIDGE_HOME": "C:\\Users\\You\\.freehand-acp-bridge"
+      }
+    }
+  }
+}
+```
+
+命令行示例：
+
+```powershell
+python bridge.py ask "用一句话总结 README.md" --cwd D:\work
+python bridge.py ask "继续刚才的任务" --session 20261230-023746-3a4eed
+python bridge.py ask --list-models
+```
+
+`freehand_run` 会返回回复正文和 `structuredContent.session_id`；下次调用把它作为 `session_id` 传回即可继续同一个 FreeHand 对话。MCP 和 CLI 模式与 ACP 模式共用同一套模型解析、桥接数据目录（`FREEHAND_BRIDGE_HOME`）、超时和 FreeHand 可执行文件探测。MCP 模式目前只收文本任务（不支持图片块）；ACP 模式支持图片。
 
 ## 模型接入流程（不绑定服务商）
 
@@ -168,13 +206,13 @@ FreeHand 配置（bridge-home/config.json）            可选 GET <api_base>/mo
 python -m unittest discover -s tests -v
 ```
 
-测试是离线的：在随机本地端口启动一个假的 OpenAI 兼容模型端点（同时模拟 Chat Completions 与 Responses 两种格式），完全按 DS Bot 的 ACP 方式驱动桥接，不调用真实模型、不花额度。桥接测试优先使用本机已安装的 FreeHand，找不到时自动改用自带的假命令行（`tests/fake_freehand.py`，设 `FREEHAND_TEST_FAKE=1` 可强制使用），因此整组测试在任何机器和 CI 上都能跑。
+测试是离线的：在随机本地端口启动一个假的 OpenAI 兼容模型端点（同时模拟 Chat Completions 与 Responses 两种格式），完全按 DS Bot 的 ACP 方式驱动桥接，不调用真实模型、不花额度。`tests/test_generic.py` 用自带假 CLI 覆盖非 ACP 入口（`ask` 命令行与 `mcp` 服务器）。桥接测试优先使用本机已安装的 FreeHand，找不到时自动改用自带的假命令行（`tests/fake_freehand.py`，设 `FREEHAND_TEST_FAKE=1` 可强制使用），因此整组测试在任何机器和 CI 上都能跑。
 
-持续集成：本仓库已通过 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 GitHub Actions 上运行语法检查和完整的离线测试（辅助函数测试 + 桥接测试）；同一份内容保留在 [`examples/github-actions-ci.yml`](examples/github-actions-ci.yml)，方便 fork 或其他 ACP 项目复制使用（推送 workflow 文件需要带 `workflow` 权限的令牌）。
+持续集成：本仓库已通过 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 GitHub Actions 上运行语法检查和完整的离线测试（辅助函数测试 + 桥接测试 + 通用 CLI/MCP 测试）；同一份内容保留在 [`examples/github-actions-ci.yml`](examples/github-actions-ci.yml)，方便 fork 或其他 ACP 项目复制使用（推送 workflow 文件需要带 `workflow` 权限的令牌）。
 
 ## 已知限制
 
-- 支持图片：用户在消息里附带的图片会被接收（每条最多 8 张、每张 16 MB 以内）并交给 FreeHand，由它通过自己的 transcript 机制查看；不提供 MCP server、终端或文件系统等 ACP 扩展能力。
+- 支持图片：ACP 模式会接收用户附带的图片（每条最多 8 张、每张 16 MB 以内）并交给 FreeHand，由它通过自己的 transcript 机制查看；MCP 模式目前只收文本任务。不提供 ACP 侧的 MCP server、终端或文件系统扩展能力（单独的 `bridge.py mcp` 模式只是一个只有 `freehand_run` / `freehand_list_models` 的小型 MCP 服务器）。
 - 依赖 FreeHand 的 `--json` 事件流；如果 FreeHand 改动事件结构，解析器可能需要同步更新。
 - 每条用户消息会启动一个 `freehand -p` 进程（续聊走 `--resume`），冷启动约 1–3 秒。
 - 实时模型发现只支持 OpenAI 风格的 `GET /v1/models`；认证方式不同的服务商（例如 Anthropic）请依赖 FreeHand 的保存/缓存列表或 `FREEHAND_BRIDGE_MODELS`。

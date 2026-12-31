@@ -6,7 +6,7 @@
 [![Latest release](https://img.shields.io/github/v/release/ashfsdd/freehand-acp-bridge?color=6f42c1)](https://github.com/ashfsdd/freehand-acp-bridge/releases)
 [![CI](https://github.com/ashfsdd/freehand-acp-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/ashfsdd/freehand-acp-bridge/actions/workflows/ci.yml)
 
-**An ACP (Agent Client Protocol) stdio bridge that lets DS Bot and other ACP clients use the native Windows FreeHand CLI — no WSL required.**
+**A reusable FreeHand adapter for any agent on Windows: ACP stdio (DS Bot, DSH, Zed, ...), an MCP server, or a one-shot CLI — driving the native Windows FreeHand CLI, no WSL required.**
 
 License: MIT · Platform: Windows · Python: 3.10+ · Dependencies: none (standard library only)
 
@@ -25,6 +25,7 @@ The bridge does not include FreeHand or DS Bot, does not proxy or resell model A
 ## Features
 
 - **ACP v1 over stdio** — `initialize`, `authenticate`, `session/new`, `session/load`, `session/set_config_option`, `session/prompt`, `session/cancel`, `session/close`, plus legacy `session/set_model` / `session/set_mode`.
+- **Three entrypoints, one FreeHand plumbing** — besides the default ACP agent, run `python bridge.py mcp` for an MCP stdio server (`freehand_run`, `freehand_list_models`) or `python bridge.py ask "<task>"` for a one-shot CLI (`--cwd`, `--model`, `--session`, `--json`, `--list-models`). Nothing in the bridge depends on DS Bot.
 - **Works with your existing FreeHand setup** — FreeHand account sign-in, OpenAI / Anthropic API keys, or any OpenAI-compatible endpoint, local or remote. The installer copies your existing FreeHand config and credentials into the bridge's isolated data directory, so there is no separate account or gateway to create.
 - **Model picker without lock-in** — collects models from an explicit `FREEHAND_BRIDGE_MODELS` list, your active FreeHand connection's saved model list, an optional OpenAI-style `GET <api_base>/models` call, FreeHand's cached model list, and the current model. All of these are optional: with no list the picker still shows the current model, and with no model configured the bridge lets FreeHand use its own default.
 - **Model switching** — the selected model is saved to the bridge's `config.json` (top-level `model` and the active connection's `model`) and passed to FreeHand with `--model`; new sessions reuse it.
@@ -39,7 +40,7 @@ The bridge does not include FreeHand or DS Bot, does not proxy or resell model A
 - Windows 10/11 (developed and tested on Windows 11; other platforms may work but are untested)
 - Python 3.10+ (tested with 3.12)
 - FreeHand CLI installed (`freehand.exe`) and already set up with whatever model access you use: `freehand login` (ChatGPT account), `freehand login openai` / `freehand login anthropic`, `freehand login --key-env NAME`, or a custom OpenAI-compatible endpoint in FreeHand
-- An ACP client: DS Bot (local agent support in the DSH desktop app) or any other client that speaks ACP over stdio
+- An ACP client that speaks ACP over stdio (DS Bot in the DSH desktop app, DSH, Zed, ...), or an MCP client (`python bridge.py mcp`), or simply a shell (`python bridge.py ask`)
 - Optional: if your endpoint is OpenAI-compatible and serves `GET /v1/models`, the bridge can read the model list from it. Without that, use FreeHand's saved/cached list or set `FREEHAND_BRIDGE_MODELS`.
 
 Tested with: FreeHand 0.1.6 and 0.2.0, DS Bot 0.4.15, Python 3.12 on Windows 11.
@@ -70,6 +71,43 @@ Tested with: FreeHand 0.1.6 and 0.2.0, DS Bot 0.4.15, Python 3.12 on Windows 11.
    ```
 
 5. Start a chat in DS Bot. The model picker uses the models from your FreeHand setup; pick one (or keep the default) and send a message.
+
+## Use from other agents (ACP / MCP / CLI)
+
+The bridge has no DS Bot dependency. Pick the entrypoint that matches your agent:
+
+| Your agent | Connect it with | Mode |
+| --- | --- | --- |
+| Any ACP client (DS Bot, DSH, Zed, ...) | run `python bridge.py` (default, ACP over stdio) | ACP v1 |
+| Any MCP client (Claude Code, Codex, Cursor, ...) | register `python bridge.py mcp` as a stdio MCP server; tools: `freehand_run`, `freehand_list_models` | MCP stdio |
+| Anything that can run shell commands | `python bridge.py ask "<task>" [--cwd DIR] [--model M] [--session ID] [--json]` | one-shot CLI |
+
+MCP example — [`examples/mcp-server.json`](examples/mcp-server.json):
+
+```json
+{
+  "mcpServers": {
+    "freehand": {
+      "command": "python",
+      "args": ["C:\\Tools\\freehand-acp-bridge\\bridge.py", "mcp"],
+      "env": {
+        "FREEHAND_BIN": "C:\\Path\\To\\freehand.exe",
+        "FREEHAND_BRIDGE_HOME": "C:\\Users\\You\\.freehand-acp-bridge"
+      }
+    }
+  }
+}
+```
+
+CLI examples:
+
+```powershell
+python bridge.py ask "summarize README.md in one line" --cwd D:\work
+python bridge.py ask "continue the same task" --session 20261230-023746-3a4eed
+python bridge.py ask --list-models
+```
+
+`freehand_run` returns the reply text plus `structuredContent.session_id`; pass that value back as `session_id` on the next call to continue the same FreeHand conversation. MCP and CLI modes share the ACP mode's model resolution, bridge data directory (`FREEHAND_BRIDGE_HOME`), timeouts and FreeHand binary detection. MCP mode takes text tasks only (no image blocks); ACP mode accepts images.
 
 ## How model selection works (no provider lock-in)
 
@@ -168,13 +206,13 @@ For deeper debugging, set `FREEHAND_BRIDGE_DEBUG=1`, restart DS Bot, and read `b
 python -m unittest discover -s tests -v
 ```
 
-The tests are offline: they start a mock OpenAI-compatible model endpoint on a random local port (serving both Chat Completions and Responses formats) and drive the bridge over ACP exactly like DS Bot, without calling a real model or spending credits. The bridge tests use a locally installed FreeHand when present and otherwise fall back to a small bundled fake CLI (`tests/fake_freehand.py`, set `FREEHAND_TEST_FAKE=1` to force it), so the whole suite runs on any machine and on CI.
+The tests are offline: they start a mock OpenAI-compatible model endpoint on a random local port (serving both Chat Completions and Responses formats) and drive the bridge over ACP exactly like DS Bot, without calling a real model or spending credits. `tests/test_generic.py` covers the non-ACP entrypoints (the `ask` CLI and the `mcp` server) against the bundled fake CLI. The bridge tests use a locally installed FreeHand when present and otherwise fall back to a small bundled fake CLI (`tests/fake_freehand.py`, set `FREEHAND_TEST_FAKE=1` to force it), so the whole suite runs on any machine and on CI.
 
-Continuous integration: this repository runs syntax checks and the full offline test suite (helper tests plus the bridge tests) on GitHub Actions via [`.github/workflows/ci.yml`](.github/workflows/ci.yml); the same file is kept as [`examples/github-actions-ci.yml`](examples/github-actions-ci.yml) so forks or other ACP projects can copy it (pushing workflow files requires a token with the `workflow` scope).
+Continuous integration: this repository runs syntax checks and the full offline test suite (helper tests, bridge tests and the generic CLI/MCP tests) on GitHub Actions via [`.github/workflows/ci.yml`](.github/workflows/ci.yml); the same file is kept as [`examples/github-actions-ci.yml`](examples/github-actions-ci.yml) so forks or other ACP projects can copy it (pushing workflow files requires a token with the `workflow` scope).
 
 ## Known limitations
 
-- Images: user-attached images are accepted (up to 8 per message, 16 MB each) and handed to FreeHand, which views them through its own transcript mechanism; no MCP server, terminal or filesystem ACP extensions.
+- Images: user-attached images are accepted in ACP mode (up to 8 per message, 16 MB each) and handed to FreeHand, which views them through its own transcript mechanism; MCP mode takes text tasks only. No ACP-side MCP server, terminal or filesystem extensions (the separate `bridge.py mcp` mode is a small MCP server with `freehand_run` / `freehand_list_models` only).
 - Relies on FreeHand's `--json` event stream; if FreeHand changes the event shape, the parser may need an update.
 - Each user message starts one `freehand -p` process (continuations use `--resume`); cold start is about 1–3 seconds.
 - Live model discovery uses OpenAI-style `GET /v1/models`; providers with other auth schemes (for example Anthropic) rely on FreeHand's saved/cached list or `FREEHAND_BRIDGE_MODELS`.
